@@ -24,7 +24,7 @@ type MessageLog = {
   subject?: string | null;
   body: string;
   trigger: string;
-  status: "sent" | "delivered" | "read" | "received" | "failed" | "skipped_not_configured";
+  status: "sent" | "delivered" | "read" | "received" | "failed" | "skipped_not_configured" | "skipped_outside_window";
   direction?: "outbound" | "inbound";
   media_id?: number | null;
   media_type?: string | null;
@@ -53,6 +53,7 @@ const statusBadge: Record<MessageLog["status"], { variant: "success" | "warning"
   received: { variant: "default", label: "Received" },
   failed: { variant: "warning", label: "Failed" },
   skipped_not_configured: { variant: "default", label: "Not configured" },
+  skipped_outside_window: { variant: "warning", label: "Needs template" },
 };
 
 const statusIcon: Record<MessageLog["status"], React.ElementType | null> = {
@@ -62,6 +63,13 @@ const statusIcon: Record<MessageLog["status"], React.ElementType | null> = {
   received: null,
   failed: AlertTriangle,
   skipped_not_configured: null,
+  skipped_outside_window: AlertTriangle,
+};
+
+type WhatsAppWindow = {
+  within_window: boolean;
+  last_inbound_at: string | null;
+  cold_template_configured: boolean;
 };
 
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024; // keep in sync with api/app/routers/messaging.py
@@ -77,6 +85,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
   const [showEmoji, setShowEmoji] = useState(false);
   const [attachment, setAttachment] = useState<File | null>(null);
   const [drafting, setDrafting] = useState(false);
+  const [waWindow, setWaWindow] = useState<WhatsAppWindow | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyEndRef = useRef<HTMLDivElement>(null);
   const historyContainerRef = useRef<HTMLDivElement>(null);
@@ -135,6 +144,23 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
   // when the browser tab isn't visible.
   usePolling(() => loadHistory(false), 4000, isOpen);
 
+  // Leads-only: Meta only allows free-text WhatsApp within 24h of the lead
+  // messaging in first — check that *before* staff compose, not just after
+  // a send gets rejected/skipped. Clients aren't checked (see backend note
+  // in notifications.py — inbound messages aren't attributed to clients).
+  useEffect(() => {
+    if (isOpen && entityType === "leads" && tab === "whatsapp" && hasPhone) {
+      api
+        .get(`/api/admin/leads/${entityId}/whatsapp-window`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: WhatsAppWindow | null) => setWaWindow(data))
+        .catch(() => setWaWindow(null));
+    } else {
+      setWaWindow(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, entityType, entityId, tab, hasPhone]);
+
   function handlePickFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = ""; // allow picking the same file again later
@@ -191,6 +217,8 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         onSent?.();
       } else if (res.ok && data?.status === "skipped_not_configured") {
         show(`${tab === "email" ? "Resend" : "WhatsApp"} isn't configured yet — logged but not delivered.`, "info");
+      } else if (res.ok && data?.status === "skipped_outside_window") {
+        show(data?.error || "Outside WhatsApp's 24h window and no template is set up — logged but not delivered.", "error");
       } else if (res.ok) {
         show(data?.error || "Send failed — see history above.", "error");
       } else {
@@ -232,6 +260,13 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
 
         {!hasEmail && tab === "email" && <p className="text-xs text-amber-400 flex-shrink-0 mb-2">No email address on file.</p>}
         {!hasPhone && tab === "whatsapp" && <p className="text-xs text-amber-400 flex-shrink-0 mb-2">No phone number on file.</p>}
+        {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && (
+          <p className="text-xs flex-shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
+            {waWindow.cold_template_configured
+              ? "This lead hasn't messaged in within 24h — your text below will be sent inside the approved cold-outreach template instead of as free text."
+              : "This lead hasn't messaged in within 24h, and no cold-outreach template is set up yet — WhatsApp will reject free text here. Try email instead, or wait for them to message in."}
+          </p>
+        )}
 
         {/* History — scrollable, oldest at top, newest at bottom, like a real chat */}
         <div

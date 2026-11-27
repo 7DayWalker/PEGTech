@@ -36,6 +36,28 @@ WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 
+# Meta only allows a free-form WhatsApp text message (send_whatsapp_text)
+# to someone who has messaged this number first, within the last 24
+# hours — a genuinely cold lead never has. Reaching a cold lead over
+# WhatsApp at all requires a pre-approved message TEMPLATE instead
+# (Meta App Dashboard -> WhatsApp -> Message Templates). Leave
+# WHATSAPP_COLD_TEMPLATE_NAME empty until you've created and had one
+# approved — the send path below detects the empty case and returns a
+# clear "no template configured" result instead of attempting (and
+# having Meta reject) a free-text send to a lead outside the window.
+#
+# The template this is built against should read, verbatim:
+#   "Hi {{1}}, this is PEGTech. {{2}} Would you be open to a quick call
+#   this week?"
+# {{1}} = contact/business name, {{2}} = the one-line personalized hook
+# the AI or staff drafted (e.g. "I noticed Chen Roofing has 4.3 stars
+# across 61 reviews but no website yet"). If your approved template uses
+# a different structure/param count, adjust _send_whatsapp_routed() in
+# notifications.py (the `params=[...]` list passed to send_whatsapp_template)
+# to match it.
+WHATSAPP_COLD_TEMPLATE_NAME = os.getenv("WHATSAPP_COLD_TEMPLATE_NAME", "")
+WHATSAPP_COLD_TEMPLATE_LANGUAGE = os.getenv("WHATSAPP_COLD_TEMPLATE_LANGUAGE", "en_US")
+
 # AI — provider-agnostic, with a priority-ordered fallback chain so one
 # vendor's outage/rate-limit/deprecation never takes down an AI feature.
 # Each key is independently optional; the chain below only uses the tiers

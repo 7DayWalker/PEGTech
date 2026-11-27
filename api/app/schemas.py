@@ -873,6 +873,12 @@ class WhatsAppSendIn(BaseModel):
     message: str = Field(min_length=1, max_length=4096)
 
 
+class WhatsAppWindowOut(BaseModel):
+    within_window: bool
+    last_inbound_at: Optional[datetime] = None
+    cold_template_configured: bool
+
+
 class MessageLogOut(BaseModel):
     id: int
     channel: str

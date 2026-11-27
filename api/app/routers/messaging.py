@@ -6,11 +6,12 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from app.db import get_db
-from app import models
+from app import config, models
 from app import schemas
 from app.deps import require_staff
 from app import notifications
 from app.integrations import whatsapp_client as wa_client
+from app.whatsapp_window import is_within_whatsapp_service_window, last_inbound_whatsapp_at
 
 router = APIRouter(prefix="/api/admin", tags=["messaging"])
 
@@ -104,6 +105,23 @@ def email_lead(lead_id: int, payload: schemas.EmailSendIn, request: Request,
     )
     _maybe_advance_new_to_contacted(db, lead, message_log)
     return message_log
+
+
+@router.get("/leads/{lead_id}/whatsapp-window", response_model=schemas.WhatsAppWindowOut)
+def whatsapp_window_lead(lead_id: int, db: Session = Depends(get_db), staff=Depends(require_staff())):
+    """Lets the compose UI warn staff *before* they hit send whether this
+    will go out as free text (lead messaged in within 24h) or needs a
+    cold-outreach template (and whether one is even configured) — rather
+    than staff finding out only after a skipped/failed send."""
+    lead = db.get(models.Lead, lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found.")
+    last_inbound = last_inbound_whatsapp_at(db, lead_id=lead_id)
+    return schemas.WhatsAppWindowOut(
+        within_window=is_within_whatsapp_service_window(db, lead_id=lead_id),
+        last_inbound_at=last_inbound,
+        cold_template_configured=bool(config.WHATSAPP_COLD_TEMPLATE_NAME),
+    )
 
 
 @router.post("/leads/{lead_id}/whatsapp", response_model=schemas.MessageLogOut)
