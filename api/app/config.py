@@ -48,21 +48,26 @@ WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 #
 # The template this is built against, submit to Meta exactly as follows
 # (Category: Marketing):
-#   Body:    "Hi {{1}}, this is PEGTech. {{2}} Would you be open to a
-#            quick 10-minute call this week?"
+#   Header:  "PEGTech — Websites & Growth Marketing"  (static text, no
+#            variable — establishes who's messaging before they even
+#            read the body, so it doesn't read as an anonymous/scam text)
+#   Body:    "Hi {{1}}, this is PEGTech (pegtech.co) — we build websites
+#            and run digital marketing for businesses like yours. {{2}}
+#            Would you be open to a quick 10-minute call this week?"
 #   Buttons: Quick Reply — "Yes, let's talk"  /  "Not right now"
 #   Footer:  "Reply STOP to opt out"
 # {{1}} = contact/business name, {{2}} = the one-line personalized hook
 # the AI or staff drafted (e.g. "I noticed Chen Roofing has 4.3 stars
 # across 61 reviews but no website yet").
 #
-# The buttons need NO extra code on the send side — Meta renders whatever
-# buttons are registered on the approved template automatically; only the
-# body's {{1}}/{{2}} are passed at send time (see send_whatsapp_template
-# calls in notifications.py). They also need no extra code on the receive
-# side — a tap sends Meta's standard "button" message type, which
-# routers/webhooks.py already logs as a normal inbound MessageLog row,
-# which is exactly what reopens the 24h free-text window for that lead.
+# The header, buttons, and footer need NO extra code anywhere — they're
+# static parts of the approved template that Meta renders automatically.
+# Only the body's {{1}}/{{2}} are passed at send time (see
+# send_whatsapp_template calls in notifications.py). Button taps also
+# need no extra receive-side code — a tap sends Meta's standard "button"
+# message type, which routers/webhooks.py already logs as a normal
+# inbound MessageLog row, which is exactly what reopens the 24h
+# free-text window for that lead.
 #
 # If your approved template uses a different body structure/param count,
 # adjust _send_whatsapp_routed() in notifications.py (the `params=[...]`
