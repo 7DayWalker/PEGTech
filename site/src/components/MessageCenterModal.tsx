@@ -263,7 +263,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && (
           <p className="text-xs flex-shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
             {waWindow.cold_template_configured
-              ? "This lead hasn't messaged in within 24h — your text below will be sent inside the approved cold-outreach template instead of as free text."
+              ? "This lead hasn't messaged in within 24h — your text below will be sent inside the approved cold-outreach template (with Yes/Not right now buttons) instead of as free text. A tap on either button reopens normal free-text chat here."
               : "This lead hasn't messaged in within 24h, and no cold-outreach template is set up yet — WhatsApp will reject free text here. Try email instead, or wait for them to message in."}
           </p>
         )}

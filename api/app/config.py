@@ -46,15 +46,27 @@ WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 # clear "no template configured" result instead of attempting (and
 # having Meta reject) a free-text send to a lead outside the window.
 #
-# The template this is built against should read, verbatim:
-#   "Hi {{1}}, this is PEGTech. {{2}} Would you be open to a quick call
-#   this week?"
+# The template this is built against, submit to Meta exactly as follows
+# (Category: Marketing):
+#   Body:    "Hi {{1}}, this is PEGTech. {{2}} Would you be open to a
+#            quick 10-minute call this week?"
+#   Buttons: Quick Reply — "Yes, let's talk"  /  "Not right now"
+#   Footer:  "Reply STOP to opt out"
 # {{1}} = contact/business name, {{2}} = the one-line personalized hook
 # the AI or staff drafted (e.g. "I noticed Chen Roofing has 4.3 stars
-# across 61 reviews but no website yet"). If your approved template uses
-# a different structure/param count, adjust _send_whatsapp_routed() in
-# notifications.py (the `params=[...]` list passed to send_whatsapp_template)
-# to match it.
+# across 61 reviews but no website yet").
+#
+# The buttons need NO extra code on the send side — Meta renders whatever
+# buttons are registered on the approved template automatically; only the
+# body's {{1}}/{{2}} are passed at send time (see send_whatsapp_template
+# calls in notifications.py). They also need no extra code on the receive
+# side — a tap sends Meta's standard "button" message type, which
+# routers/webhooks.py already logs as a normal inbound MessageLog row,
+# which is exactly what reopens the 24h free-text window for that lead.
+#
+# If your approved template uses a different body structure/param count,
+# adjust _send_whatsapp_routed() in notifications.py (the `params=[...]`
+# list passed to send_whatsapp_template) to match it.
 WHATSAPP_COLD_TEMPLATE_NAME = os.getenv("WHATSAPP_COLD_TEMPLATE_NAME", "")
 WHATSAPP_COLD_TEMPLATE_LANGUAGE = os.getenv("WHATSAPP_COLD_TEMPLATE_LANGUAGE", "en_US")
 

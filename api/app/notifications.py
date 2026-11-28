@@ -68,9 +68,14 @@ def _send_whatsapp_routed(to: str, message: str, is_within_window: bool, contact
     exactly as before. Outside it: if a cold-outreach template is
     configured (WHATSAPP_COLD_TEMPLATE_NAME), the drafted/typed text is
     sent as that template's free-text variable — transparent to whoever
-    is composing, they just type into the same box either way. With no
-    template configured, returns a clear, distinct status instead of a
-    doomed send attempt or a cryptic failure."""
+    is composing, they just type into the same box either way. The
+    template's Quick Reply buttons ("Yes, let's talk" / "Not right now")
+    are rendered by Meta automatically from the approved template, no
+    extra params needed here — a tap on either comes back through the
+    webhook as a normal inbound message, which reopens the window for
+    the next reply. With no template configured, returns a clear,
+    distinct status instead of a doomed send attempt or a cryptic
+    failure."""
     if is_within_window:
         return send_whatsapp_text(to, message)
 
