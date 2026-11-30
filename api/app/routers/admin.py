@@ -20,6 +20,7 @@ from app.phone_utils import phones_match
 from app.briefing import build_briefing
 from app.rate_limit import check_rate_limit
 from app.config import DASHBOARD_QUERY_RATE_LIMIT_MAX, DASHBOARD_QUERY_RATE_LIMIT_WINDOW_SECONDS
+from app.whatsapp_window import is_within_whatsapp_service_window
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 logger = logging.getLogger("pegtech.admin")
@@ -403,7 +404,16 @@ def draft_outreach(lead_id: int, payload: schemas.OutreachDraftIn, request: Requ
         raise HTTPException(status_code=400, detail="This lead has no email address on file.")
     if payload.channel == "whatsapp" and not lead.phone:
         raise HTTPException(status_code=400, detail="This lead has no phone number on file.")
-    result = outreach_drafting.draft_outreach_ai(lead, payload.channel, key_points=payload.key_points)
+    # Drive the prompt off the SAME window check the actual send path uses
+    # (whatsapp_window.is_within_whatsapp_service_window via
+    # notifications.send_lead_whatsapp) so the draft always matches what
+    # will really be sent — a full standalone message when continuing a
+    # live conversation, or just the one-line {{2}} hook when this will
+    # go out through the cold-outreach template instead.
+    cold_template = payload.channel == "whatsapp" and not is_within_whatsapp_service_window(db, lead_id=lead.id)
+    result = outreach_drafting.draft_outreach_ai(
+        lead, payload.channel, key_points=payload.key_points, cold_template=cold_template,
+    )
     return result
 
 

@@ -54,6 +54,36 @@ _WHATSAPP_SYSTEM_PROMPT = (
     '{"body": "<the plain-text WhatsApp message>"}'
 )
 
+# Used instead of _WHATSAPP_SYSTEM_PROMPT when the lead hasn't messaged in
+# within the last 24 hours — in that case notifications.py doesn't send
+# this draft as a standalone free-text message at all, it inserts it as
+# the {{2}} variable inside the approved cold-outreach template, which
+# already supplies its own greeting and its own closing question. A full
+# standalone message here would duplicate both and read like two messages
+# stitched together, which is exactly what staff were seeing.
+_WHATSAPP_COLD_HOOK_SYSTEM_PROMPT = (
+    "You are a sales rep at PEGTech, a growth/marketing agency that helps "
+    "home-services contractors (roofing, restoration, remodeling and "
+    "similar trades) get more customers. This business has never "
+    "messaged PEGTech before, so this outreach goes out through an "
+    "already-approved WhatsApp template that reads, in full: "
+    '"Hi {{1}}, this is PEGTech (pegtech.co) — we build websites and run '
+    "digital marketing for businesses like yours. {{2}} Would you be "
+    'open to a quick 10-minute call this week?" '
+    "Your ONLY job is to write the {{2}} portion — ONE short sentence, "
+    "under 160 characters, referencing something SPECIFIC about this "
+    "business from the research notes given (their rating/review count, "
+    "a missing or outdated website, an unclaimed listing, etc.). The "
+    "template already has its own greeting and its own closing question "
+    "— do NOT include a greeting, do NOT say who you are, do NOT ask a "
+    "question, do NOT add a call to action or sign-off. Just the one "
+    "observational sentence that slots into the middle of that message. "
+    "Do NOT commit to specific prices, contract terms, timelines, or "
+    "guarantees. "
+    "Respond with ONLY a JSON object, no markdown fences, no commentary: "
+    '{"body": "<the single sentence, no greeting or question>"}'
+)
+
 _VALID_CHANNELS = {"email", "whatsapp"}
 
 
@@ -96,18 +126,43 @@ def _fallback_whatsapp(lead: models.Lead) -> str:
     )
 
 
-def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str] = None) -> dict:
+def _fallback_cold_hook(lead: models.Lead) -> str:
+    """Rule-based one-line hook for when no AI provider answers AND this
+    is going out through the cold-outreach template — must NOT repeat the
+    template's own greeting/CTA, see _WHATSAPP_COLD_HOOK_SYSTEM_PROMPT."""
+    business = lead.business_name or lead.name
+    service_line = f" {lead.service.lower()} business" if lead.service else " business"
+    return f"We came across your{service_line} and think there's room to grow your online presence."
+
+
+def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str] = None,
+                       cold_template: bool = False) -> dict:
     """Returns {subject: str | None, body: str, ai_provider: str | None}.
     `body` is HTML for email (to match how the email send path already
     treats the compose box's body as body_html — see notifications.
     send_lead_email) and plain text for whatsapp. ai_provider is None
-    when the rule-based fallback was used instead of a real model."""
+    when the rule-based fallback was used instead of a real model.
+
+    cold_template=True (whatsapp only) means this lead hasn't messaged in
+    within the 24h window, so notifications.send_lead_whatsapp will send
+    this draft as the {{2}} variable inside the approved cold-outreach
+    template rather than as a standalone free-text message — the prompt
+    switches to asking for a single short hook sentence instead of a full
+    message, since the template already supplies its own greeting/CTA.
+    Callers should derive this from whatsapp_window.is_within_whatsapp_service_window,
+    the same check the actual send path uses, so the draft always matches
+    what will really be sent."""
     channel = channel.strip().lower()
     if channel not in _VALID_CHANNELS:
         raise ValueError(f"Unknown channel: {channel!r} (expected 'email' or 'whatsapp')")
 
     prompt = _build_prompt(lead, key_points)
-    system = _EMAIL_SYSTEM_PROMPT if channel == "email" else _WHATSAPP_SYSTEM_PROMPT
+    if channel == "email":
+        system = _EMAIL_SYSTEM_PROMPT
+    elif cold_template:
+        system = _WHATSAPP_COLD_HOOK_SYSTEM_PROMPT
+    else:
+        system = _WHATSAPP_SYSTEM_PROMPT
     result = ai_client.ai_complete_json(prompt, system=system, temperature=0.6, max_tokens=500)
 
     if result is not None:
@@ -137,5 +192,7 @@ def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str]
             service=lead.service, key_points=key_points,
         )
         return {"subject": fallback["subject"], "body": fallback["body_html"], "ai_provider": None}
+    elif cold_template:
+        return {"subject": None, "body": _fallback_cold_hook(lead), "ai_provider": None}
     else:
         return {"subject": None, "body": _fallback_whatsapp(lead), "ai_provider": None}
