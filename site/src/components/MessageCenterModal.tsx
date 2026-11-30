@@ -7,9 +7,9 @@
  * compose box pinned at the bottom of the modal.
  */
 import { useEffect, useRef, useState } from "react";
-import { Mail, MessageCircle, Send, AlertTriangle, CheckCircle2, CheckCheck, Inbox, Smile, Paperclip, X, FileText, Sparkles } from "lucide-react";
+import { Mail, MessageCircle, Send, AlertTriangle, CheckCircle2, CheckCheck, Inbox, Smile, Paperclip, X, FileText, Sparkles, CalendarPlus, Video, ExternalLink } from "lucide-react";
 import { Modal } from "./Modal";
-import { Input, Textarea } from "./Input";
+import { Input, Select, Textarea } from "./Input";
 import { Button } from "./Button";
 import { Badge } from "./Badge";
 import { EmojiPicker } from "./EmojiPicker";
@@ -41,6 +41,10 @@ type Props = {
   entityName: string;
   hasEmail: boolean;
   hasPhone: boolean;
+  /** Leads only — the lead's email on file, used to default the "Schedule
+   * meeting" panel's attendee field (Phase 6). Staff can still type a
+   * different address there, e.g. if the prospect asked to use another. */
+  entityEmail?: string | null;
   /** Leads only — set server-side the moment a real WhatsApp send to this
    * lead came back "Message Undeliverable" (Meta error 131026, the
    * closest signal the Cloud API gives for "this number isn't on
@@ -78,9 +82,36 @@ type WhatsAppWindow = {
   cold_template_configured: boolean;
 };
 
+// Phase 6 — real Google Calendar invite sending.
+type MeetingDetection = {
+  agreed: boolean;
+  natural_language_datetime: string | null;
+  iso_date_guess: string | null;
+  iso_time_guess: string | null;
+  confidence: "high" | "medium" | "low";
+  reasoning: string;
+};
+
+type MeetingInviteResult = {
+  id: number;
+  status: "stub" | "sent" | "failed";
+  stub: boolean;
+  attendee_email: string;
+  start_at: string;
+  timezone: string;
+  google_event_link: string | null;
+  meet_link: string | null;
+  error: string | null;
+};
+
+const COMMON_TIMEZONES = [
+  "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+  "Europe/London", "Africa/Lagos", "UTC",
+];
+
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024; // keep in sync with api/app/routers/messaging.py
 
-export function MessageCenterModal({ isOpen, onClose, entityType, entityId, entityName, hasEmail, hasPhone, whatsappUnreachable, onSent }: Props) {
+export function MessageCenterModal({ isOpen, onClose, entityType, entityId, entityName, hasEmail, hasPhone, entityEmail, whatsappUnreachable, onSent }: Props) {
   const { show } = useToast();
   const [tab, setTab] = useState<"email" | "whatsapp">(hasEmail ? "email" : "whatsapp");
   const [subject, setSubject] = useState("");
@@ -92,13 +123,31 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
   const [attachment, setAttachment] = useState<File | null>(null);
   const [drafting, setDrafting] = useState(false);
   // True when the last AI draft's own text claimed an action was already
-  // completed (e.g. "I've sent the calendar invite") that this system has
-  // no actual ability to perform — there's no calendar/invite-sending
-  // integration at all. The AI prompt already says not to do this, but
-  // that's not a guarantee, and a false "already done" claim reaching a
-  // real lead is a trust-damaging mistake worth a loud warning over.
+  // completed (e.g. "I've sent the calendar invite"). The AI draft text
+  // itself can never perform or guarantee that — a real invite only ever
+  // goes out through the "Schedule meeting" flow below, which requires a
+  // staff member to review and confirm the date/time first. The AI prompt
+  // already says not to make this kind of claim, but that's not a
+  // guarantee, and a false "already done" claim reaching a real lead is a
+  // trust-damaging mistake worth a loud warning over.
   const [draftFalseCompletionClaim, setDraftFalseCompletionClaim] = useState(false);
   const [waWindow, setWaWindow] = useState<WhatsAppWindow | null>(null);
+
+  // Phase 6 — "Schedule meeting" panel: AI-suggested or staff-entered
+  // date/time, confirmed by a human before anything is actually sent.
+  const [showMeetingPanel, setShowMeetingPanel] = useState(false);
+  const [detectingMeeting, setDetectingMeeting] = useState(false);
+  const [meetingDetection, setMeetingDetection] = useState<MeetingDetection | null>(null);
+  const [meetingDate, setMeetingDate] = useState("");
+  const [meetingTime, setMeetingTime] = useState("");
+  const [meetingTimezone, setMeetingTimezone] = useState(
+    Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  );
+  const [meetingDuration, setMeetingDuration] = useState(15);
+  const [meetingEmail, setMeetingEmail] = useState("");
+  const [meetingAddMeetLink, setMeetingAddMeetLink] = useState(true);
+  const [sendingInvite, setSendingInvite] = useState(false);
+  const [lastInviteResult, setLastInviteResult] = useState<MeetingInviteResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyEndRef = useRef<HTMLDivElement>(null);
   const historyContainerRef = useRef<HTMLDivElement>(null);
@@ -149,6 +198,10 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
       setShowEmoji(false);
       setDraftFalseCompletionClaim(false);
       setTab(hasEmail ? "email" : "whatsapp");
+      setShowMeetingPanel(false);
+      setMeetingDetection(null);
+      setLastInviteResult(null);
+      setMeetingEmail(entityEmail || "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, entityId]);
@@ -213,6 +266,62 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
       show("Network error — couldn't generate a draft.", "error");
     } finally {
       setDrafting(false);
+    }
+  }
+
+  // Phase 6 — opens the scheduling panel and runs an AI pass over the
+  // conversation looking for an already-agreed time to prefill. Staff
+  // always review/edit the date and time before anything is sent — this
+  // never sends on its own.
+  async function handleOpenMeetingPanel() {
+    setShowMeetingPanel(true);
+    setLastInviteResult(null);
+    setDetectingMeeting(true);
+    try {
+      const res = await api.get(`/api/admin/leads/${entityId}/meeting/detect`);
+      const data: MeetingDetection | null = res.ok ? await res.json() : null;
+      setMeetingDetection(data);
+      if (data?.agreed) {
+        if (data.iso_date_guess) setMeetingDate(data.iso_date_guess);
+        if (data.iso_time_guess) setMeetingTime(data.iso_time_guess);
+      }
+    } catch {
+      setMeetingDetection(null);
+    } finally {
+      setDetectingMeeting(false);
+    }
+  }
+
+  async function handleSendInvite() {
+    if (!meetingDate || !meetingTime || !meetingEmail) return;
+    setSendingInvite(true);
+    setLastInviteResult(null);
+    try {
+      const res = await api.post(`/api/admin/leads/${entityId}/meeting/invite`, {
+        date: meetingDate,
+        time: meetingTime,
+        timezone: meetingTimezone,
+        duration_minutes: meetingDuration,
+        attendee_email: meetingEmail,
+        add_meet_link: meetingAddMeetLink,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        setLastInviteResult(data);
+        if (data.stub) {
+          show("Google Calendar isn't connected yet — nothing was actually sent (see details below).", "info");
+        } else if (data.status === "sent") {
+          show(`Calendar invite sent to ${data.attendee_email}.`, "success");
+        } else {
+          show(data.error || "Couldn't send the invite.", "error");
+        }
+      } else {
+        show(data?.detail || "Couldn't send the invite.", "error");
+      }
+    } catch {
+      show("Network error — couldn't send the invite.", "error");
+    } finally {
+      setSendingInvite(false);
     }
   }
 
@@ -385,22 +494,126 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
 
         {/* Compose box — pinned at the bottom */}
         <div className="flex-shrink-0 space-y-2">
-          {entityType === "leads" && (tab === "email" ? hasEmail : hasPhone) && (
-            <button
-              type="button"
-              onClick={handleAiDraft}
-              disabled={drafting}
-              className="flex items-center gap-1.5 text-xs text-gemini-purple hover:text-white transition-colors disabled:opacity-50"
-            >
-              <Sparkles size={13} className={drafting ? "animate-pulse" : ""} />
-              {drafting ? "Drafting…" : "Draft with AI"}
-            </button>
+          {entityType === "leads" && (
+            <div className="flex items-center gap-4 flex-wrap">
+              {(tab === "email" ? hasEmail : hasPhone) && (
+                <button
+                  type="button"
+                  onClick={handleAiDraft}
+                  disabled={drafting}
+                  className="flex items-center gap-1.5 text-xs text-gemini-purple hover:text-white transition-colors disabled:opacity-50"
+                >
+                  <Sparkles size={13} className={drafting ? "animate-pulse" : ""} />
+                  {drafting ? "Drafting…" : "Draft with AI"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => (showMeetingPanel ? setShowMeetingPanel(false) : handleOpenMeetingPanel())}
+                className="flex items-center gap-1.5 text-xs text-gemini-blue hover:text-white transition-colors"
+              >
+                <CalendarPlus size={13} />
+                {showMeetingPanel ? "Hide scheduling" : "Schedule meeting"}
+              </button>
+            </div>
           )}
           {draftFalseCompletionClaim && (
             <p className="text-xs flex-shrink-0 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">
               This draft says an action (like sending an invite or document) was already done — the system can't
               actually do that, so check it's not a false claim before sending.
             </p>
+          )}
+          {showMeetingPanel && (
+            <div className="flex-shrink-0 rounded-2xl border border-white/10 bg-white/[0.03] p-3 space-y-3">
+              {detectingMeeting ? (
+                <p className="text-xs text-gray-400">Checking the conversation for an agreed time…</p>
+              ) : meetingDetection?.agreed ? (
+                <p className="text-xs rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+                  Looks like you agreed on <strong>{meetingDetection.natural_language_datetime}</strong>{" "}
+                  ({meetingDetection.confidence} confidence) — fields below are prefilled, double-check before sending.
+                </p>
+              ) : meetingDetection ? (
+                <p className="text-xs text-gray-400">
+                  No clear agreed time found in the conversation yet — enter one manually below.
+                </p>
+              ) : null}
+
+              <div className="grid grid-cols-2 gap-2">
+                <Input type="date" label="Date" value={meetingDate} onChange={(e) => setMeetingDate(e.target.value)} />
+                <Input type="time" label="Time" value={meetingTime} onChange={(e) => setMeetingTime(e.target.value)} />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Select label="Timezone" value={meetingTimezone} onChange={(e) => setMeetingTimezone(e.target.value)}>
+                  {COMMON_TIMEZONES.map((tz) => (
+                    <option key={tz} value={tz}>{tz}</option>
+                  ))}
+                </Select>
+                <Select label="Duration" value={meetingDuration} onChange={(e) => setMeetingDuration(Number(e.target.value))}>
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                  <option value={60}>60 minutes</option>
+                </Select>
+              </div>
+              <Input
+                label="Attendee email"
+                type="email"
+                value={meetingEmail}
+                onChange={(e) => setMeetingEmail(e.target.value)}
+                placeholder="prospect@example.com"
+              />
+              <label className="flex items-center gap-2 text-xs text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={meetingAddMeetLink}
+                  onChange={(e) => setMeetingAddMeetLink(e.target.checked)}
+                  className="rounded border-white/20 bg-white/5"
+                />
+                <Video size={13} className="text-gray-400" /> Include a Google Meet link
+              </label>
+
+              <Button
+                onClick={handleSendInvite}
+                disabled={sendingInvite || !meetingDate || !meetingTime || !meetingEmail}
+                size="sm"
+                className="w-full justify-center"
+              >
+                <CalendarPlus size={14} />
+                {sendingInvite ? "Sending…" : "Send Invite"}
+              </Button>
+
+              {lastInviteResult && (
+                lastInviteResult.stub ? (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300 space-y-1">
+                    <p className="font-medium flex items-center gap-1.5"><AlertTriangle size={12} /> Not actually sent — Google Calendar isn't connected yet</p>
+                    <p>
+                      This would have created an event for <strong>{lastInviteResult.attendee_email}</strong> on{" "}
+                      {new Date(lastInviteResult.start_at).toLocaleString()} ({lastInviteResult.timezone}) once Google OAuth is set up.
+                      No invite was emailed and nothing was added to any calendar.
+                    </p>
+                  </div>
+                ) : lastInviteResult.status === "sent" ? (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 space-y-1.5">
+                    <p className="font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Invite sent to {lastInviteResult.attendee_email}</p>
+                    <div className="flex items-center gap-3">
+                      {lastInviteResult.google_event_link && (
+                        <a href={lastInviteResult.google_event_link} target="_blank" rel="noreferrer" className="flex items-center gap-1 underline hover:text-white">
+                          <ExternalLink size={11} /> View event
+                        </a>
+                      )}
+                      {lastInviteResult.meet_link && (
+                        <a href={lastInviteResult.meet_link} target="_blank" rel="noreferrer" className="flex items-center gap-1 underline hover:text-white">
+                          <Video size={11} /> Join via Meet
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                    Failed to send: {lastInviteResult.error || "Unknown error."}
+                  </p>
+                )
+              )}
+            </div>
           )}
           {tab === "email" && (
             <Input label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject line" />

@@ -603,3 +603,41 @@ class MessageLog(Base):
     client = relationship("Client")
     sent_by = relationship("AdminUser")
     media = relationship("MediaAsset")
+
+
+# ---------------------------------------------------------------------------
+# Meeting invites (Phase 6)
+# ---------------------------------------------------------------------------
+class MeetingInvite(Base):
+    """A real calendar-invite send attempt triggered from a lead
+    conversation, once staff confirm a date/time that an AI pass (or
+    they themselves) noticed was agreed with the prospect. Logged
+    regardless of whether calendar_client actually reached Google
+    (`stub=False`) or ran in stub mode because Google OAuth isn't
+    configured yet (`stub=True`, see config.GOOGLE_CALENDAR_* and
+    docs/google-calendar-setup.md) — this table is the one place staff
+    (or the AI) can check "was an invite actually sent for this lead"
+    instead of trusting any chat claim. That's the exact gap Phase 5
+    closed for AI-drafted text; this closes it for the real action too."""
+    __tablename__ = "meeting_invites"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True)
+    attendee_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    summary: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=15)
+    timezone: Mapped[str] = mapped_column(String(60), default="UTC")
+    add_meet_link: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(20), default="stub")  # stub, sent, failed
+    stub: Mapped[bool] = mapped_column(Boolean, default=True)
+    google_event_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    google_event_link: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    meet_link: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+    lead = relationship("Lead")
+    created_by = relationship("AdminUser")

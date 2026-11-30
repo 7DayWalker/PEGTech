@@ -598,6 +598,7 @@ export function LeadsAdmin() {
           entityName={messagingLead.name}
           hasEmail={!!messagingLead.email}
           hasPhone={!!messagingLead.phone}
+          entityEmail={messagingLead.email}
           whatsappUnreachable={!!messagingLead.whatsapp_unreachable}
           onSent={load}
         />

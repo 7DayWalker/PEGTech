@@ -135,3 +135,17 @@ SLOTS = ["09:00", "10:30", "12:00", "13:30", "15:00", "16:30"]
 # Compliance
 POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", "")
 UNSUBSCRIBE_BASE_URL = os.getenv("UNSUBSCRIBE_BASE_URL", "")
+
+# Google Calendar real invite-sending (Phase 6) — closes the gap Phase 5
+# only defended against (an AI draft merely *claiming* an invite was sent).
+# Empty GOOGLE_CALENDAR_REFRESH_TOKEN means the feature runs in STUB mode:
+# calendar_client.create_meeting_invite() logs exactly what would be sent
+# and returns a clearly-labelled stub result, but never calls Google and
+# never reports success. See docs/google-calendar-setup.md for the
+# one-time OAuth setup (Google Cloud project + consent screen + this
+# account authorizing Calendar access) that supplies these three values
+# and flips real sending on — no code change needed, just env vars.
+GOOGLE_CALENDAR_CLIENT_ID = os.getenv("GOOGLE_CALENDAR_CLIENT_ID", "")
+GOOGLE_CALENDAR_CLIENT_SECRET = os.getenv("GOOGLE_CALENDAR_CLIENT_SECRET", "")
+GOOGLE_CALENDAR_REFRESH_TOKEN = os.getenv("GOOGLE_CALENDAR_REFRESH_TOKEN", "")
+GOOGLE_CALENDAR_DEFAULT_DURATION_MINUTES = int(os.getenv("GOOGLE_CALENDAR_DEFAULT_DURATION_MINUTES", "15"))

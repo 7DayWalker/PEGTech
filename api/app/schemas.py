@@ -324,14 +324,66 @@ class OutreachDraftOut(BaseModel):
     body: str
     ai_provider: Optional[str] = None
     # Heuristic safety-net flag — true when the draft text itself claims
-    # an action was already completed (e.g. "I've sent the invite") that
-    # this system has no actual ability to perform (there's no calendar/
-    # invite-sending integration at all). The system prompt already
-    # instructs against this, but LLMs don't always follow instructions,
-    # and a false "already done" claim reaching a real lead is a trust-
-    # damaging mistake — so this is surfaced as a review warning in the
-    # Message Center rather than relying on the prompt alone.
+    # an action was already completed (e.g. "I've sent the invite"). The
+    # AI draft itself still can never perform or guarantee that action —
+    # a real invite only ever goes out through the dedicated meeting flow
+    # below, which requires a staff member to review and confirm the
+    # date/time first. The system prompt already instructs against this
+    # kind of claim, but LLMs don't always follow instructions, and a
+    # false "already done" claim reaching a real lead is a trust-damaging
+    # mistake — so this is surfaced as a review warning in the Message
+    # Center rather than relying on the prompt alone.
     possible_false_completion_claim: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Meeting invites (Phase 6) — real Google Calendar invite sending
+# ---------------------------------------------------------------------------
+class MeetingDetectionOut(BaseModel):
+    """Result of an AI pass over a lead's conversation looking for a
+    mutually-agreed meeting time — always a SUGGESTION for staff to
+    review/edit in the scheduling panel, never an auto-send trigger."""
+    agreed: bool
+    natural_language_datetime: Optional[str] = None
+    iso_date_guess: Optional[str] = None
+    iso_time_guess: Optional[str] = None
+    confidence: str = "low"
+    reasoning: str = ""
+
+
+class MeetingInviteIn(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD, confirmed/edited by staff")
+    time: str = Field(..., description="HH:MM 24-hour, confirmed/edited by staff")
+    timezone: str = "UTC"
+    duration_minutes: int = Field(15, ge=5, le=240)
+    # Defaults to the lead's own email on file when omitted — only needed
+    # when staff want to send to a different address for this meeting.
+    attendee_email: Optional[EmailStr] = None
+    summary: Optional[str] = Field(None, max_length=255)
+    description: Optional[str] = Field(None, max_length=2000)
+    add_meet_link: bool = True
+
+
+class MeetingInviteOut(BaseModel):
+    id: int
+    lead_id: int
+    attendee_email: str
+    summary: str
+    description: Optional[str] = None
+    start_at: datetime
+    duration_minutes: int
+    timezone: str
+    add_meet_link: bool
+    status: str  # stub, sent, failed
+    stub: bool
+    google_event_id: Optional[str] = None
+    google_event_link: Optional[str] = None
+    meet_link: Optional[str] = None
+    error: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
 
 
 # ---------------------------------------------------------------------------
