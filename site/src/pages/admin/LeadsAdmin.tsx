@@ -17,6 +17,7 @@ import { ImportLeadsModal } from "../../components/ImportLeadsModal";
 import {
   ArrowLeft, Plus, Mail, Pencil, Trash2, Phone, MessageSquare,
   ArrowRight, Trophy, LayoutGrid, Rows3, Upload, Sparkles, AlertTriangle,
+  CheckCircle2, HelpCircle,
 } from "lucide-react";
 
 type Lead = {
@@ -45,6 +46,13 @@ type Lead = {
   // app/notifications.py. Surfaced here so staff don't keep retrying a
   // dead number from the list view either.
   whatsapp_unreachable?: boolean;
+  // Research-time signal, set at CSV import — "verified" (a wa.me check
+  // or similar actually confirmed it), "claimed" (some other evidence
+  // found but not personally confirmed), or "none"/undefined. Distinct
+  // from whatsapp_unreachable, which only ever comes from a real send
+  // attempt.
+  whatsapp_confidence?: string | null;
+  whatsapp_evidence?: string | null;
 };
 
 /** Priority-badge color for an AI score — reuses the same HOT/WARM/COLD
@@ -54,6 +62,43 @@ function aiScoreClasses(score: number): string {
   if (score >= 75) return "bg-red-500/10 text-red-400 border-red-500/20";
   if (score >= 45) return "bg-amber-500/10 text-amber-400 border-amber-500/20";
   return "bg-white/5 text-gray-400 border-white/10";
+}
+
+/** Small inline indicator next to a lead's phone number showing the
+ * research-time WhatsApp-reachability signal (set at CSV import) — kept
+ * separate from the whatsapp_unreachable post-send badge, which takes
+ * priority if present since it's a stronger, real-world-confirmed signal. */
+function WhatsAppConfidenceTag({ lead }: { lead: Lead }) {
+  if (lead.whatsapp_unreachable) return null; // the "Not on WhatsApp?" badge already covers this lead
+  const confidence = (lead.whatsapp_confidence || "none").toLowerCase();
+  if (confidence === "verified") {
+    return (
+      <span
+        className="inline-flex items-center gap-0.5 text-emerald-500"
+        title={`WhatsApp reachability verified${lead.whatsapp_evidence ? ` — ${lead.whatsapp_evidence}` : ""}`}
+      >
+        <CheckCircle2 size={11} />
+      </span>
+    );
+  }
+  if (confidence === "claimed") {
+    return (
+      <span
+        className="inline-flex items-center gap-0.5 text-amber-500/80"
+        title={`Unconfirmed WhatsApp evidence${lead.whatsapp_evidence ? ` — ${lead.whatsapp_evidence}` : ""} — not personally verified yet`}
+      >
+        <HelpCircle size={11} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-0.5 text-gray-600"
+      title="No research evidence this lead is reachable on WhatsApp — verify with a wa.me click-to-chat check before cold-outreaching, or try email first"
+    >
+      <HelpCircle size={11} />
+    </span>
+  );
 }
 
 const STAGES = ["New", "Contacted", "Qualified", "Proposal", "Won"];
@@ -410,6 +455,7 @@ export function LeadsAdmin() {
                               {l.phone && (
                                 <span className="flex items-center gap-1.5">
                                   <Phone size={12} />{l.phone}
+                                  <WhatsAppConfidenceTag lead={l} />
                                   {l.whatsapp_unreachable && (
                                     <span
                                       className="inline-flex items-center gap-1 text-[10px] text-amber-500"
@@ -628,6 +674,7 @@ function LeadCard({
           {lead.phone && (
             <span className="flex items-center gap-1.5 text-[11px] text-gray-500 truncate">
               <Phone size={10} className="shrink-0" />{lead.phone}
+              <WhatsAppConfidenceTag lead={lead} />
               {lead.whatsapp_unreachable && (
                 <span
                   className="inline-flex items-center gap-1 text-amber-500 shrink-0"

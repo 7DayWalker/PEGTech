@@ -28,8 +28,14 @@ _SYSTEM_PROMPT = (
     "(roofing, restoration, remodeling and similar trades). Score how "
     "promising a lead is to convert into a paying client, from 0 (dead "
     "end — don't bother) to 100 (call right now). Weigh: whether there's "
-    "a working phone or email to even reach them, signs of an active, "
-    "legitimate business (customer reviews, an existing web presence — "
+    "a working phone or email to even reach them, and — since this agency "
+    "is currently doing cold outreach over WhatsApp only, with no paid ad "
+    "spend running — how much evidence there is that the lead's phone "
+    "number is actually reachable on WhatsApp specifically (verified is "
+    "strong; claimed/unconfirmed is weaker; no evidence at all is a real "
+    "ding even if other signals are good, since the primary contact "
+    "channel may simply not work for them). Also weigh signs of an "
+    "active, legitimate business (customer reviews, an existing web presence — "
     "note that an existing website can cut both ways: it may mean they "
     "don't need a new one, but it also proves they're a real, operating "
     "business worth prioritizing over one with no online footprint at "
@@ -63,6 +69,11 @@ def _build_prompt(lead: models.Lead) -> str:
     if location:
         lines.append(f"Location: {location}")
     lines.append(f"Phone on file: {'yes' if lead.phone else 'no'}")
+    if lead.phone:
+        wa_line = f"WhatsApp reachability evidence: {lead.whatsapp_confidence or 'none'}"
+        if lead.whatsapp_evidence:
+            wa_line += f" ({lead.whatsapp_evidence})"
+        lines.append(wa_line)
     lines.append(
         f"Email on file: {'yes' if lead.email else 'no'}"
         f" (confidence: {lead.email_confidence or 'none'})"

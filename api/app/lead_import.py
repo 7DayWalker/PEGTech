@@ -48,9 +48,56 @@ COLUMN_SYNONYMS: dict[str, set[str]] = {
     # specifically "how sure are we this email address is correct",
     # matching an email-finding workflow's own Confidence column.
     "email_confidence": {"confidence", "emailconfidence", "emailfoundconfidence"},
+    # Research-time WhatsApp-reachability signal (see models.Lead comment)
+    # — accepts a free-text value ("verified"/"claimed"/"none" etc.),
+    # same loose pattern as email_confidence above. Not to be confused
+    # with the "whatsapp"/"whatsappnumber" synonyms already mapped to
+    # `phone` above.
+    "whatsapp_confidence": {
+        "whatsappconfidence", "whatsappverified", "onwhatsapp", "iswhatsapp",
+        "whatsappstatus", "waverified", "wastatus", "waconfidence",
+    },
+    # Where that evidence came from, e.g. "Google Business Profile Message
+    # button" or "Confirmed via wa.me link" — a short, structured
+    # companion field to whatsapp_confidence, kept out of the free-form
+    # notes block so it stays easy to scan at a glance.
+    "whatsapp_evidence": {
+        "whatsappevidence", "whatsappsource", "whatsappproof", "waevidence",
+        "whatsappverificationsource", "waverificationsource",
+    },
 }
 
 _VALID_SCORES = {"HOT", "WARM", "COLD"}
+
+# Free-text values staff might write in a "WhatsApp Verified"-style column,
+# normalized down to the three canonical whatsapp_confidence buckets so the
+# dashboard badge/filtering logic doesn't have to guess at every spelling.
+_WHATSAPP_CONFIDENCE_YES = {
+    "yes", "y", "true", "1", "verified", "confirmed", "checked",
+    "wame", "wa.me", "wa.meconfirmed",
+}
+_WHATSAPP_CONFIDENCE_NO = {
+    "no", "n", "false", "0", "none", "unverified", "notverified",
+    "notonwhatsapp", "notreachable", "unknown",
+}
+
+
+def _normalize_whatsapp_confidence(raw: str) -> str:
+    """verified = someone actually confirmed it (e.g. a wa.me click-to-chat
+    test); claimed = the business shows WhatsApp somewhere (a contact
+    button, a listing) but nobody's personally confirmed it; none = no
+    evidence at all, or the row explicitly says so."""
+    value = (raw or "").strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+    if not value:
+        return "none"
+    if value in _WHATSAPP_CONFIDENCE_NO:
+        return "none"
+    if value in _WHATSAPP_CONFIDENCE_YES:
+        return "verified"
+    # Anything else non-empty (e.g. "claimed", "button found", "GBP
+    # listing") counts as a weaker signal rather than being discarded —
+    # staff wrote something, so there's at least partial evidence.
+    return "claimed"
 
 # Columns we don't have a dedicated Lead field for, but shouldn't just
 # throw away — folded into the notes block instead so a staff member
@@ -70,7 +117,7 @@ _NOTES_CONTEXT_LABELS: dict[str, str] = {
 _MAX_LEN = {
     "name": 120, "business_name": 255, "source": 80, "service": 160,
     "email": 200, "phone": 60, "address": 500, "city": 100, "state": 50,
-    "country": 50, "website": 500,
+    "country": 50, "website": 500, "whatsapp_evidence": 255,
 }
 
 
@@ -297,6 +344,20 @@ def map_row(row: dict[str, str]) -> MappedLead | None:
     explicit_confidence = _lookup(normalized, "email_confidence")
     email_confidence = explicit_confidence.strip().lower()[:20] if explicit_confidence else ("unverified" if email else "none")
 
+    whatsapp_confidence = _normalize_whatsapp_confidence(_lookup(normalized, "whatsapp_confidence"))
+    whatsapp_evidence = _lookup(normalized, "whatsapp_evidence")
+    if phone and whatsapp_confidence == "none":
+        # Not a hard rejection — the row still has real, usable contact
+        # info (it may convert over email or phone) — but flagged clearly
+        # so staff don't cold-outreach it over WhatsApp first and
+        # rediscover the same "is this number even reachable" question
+        # the hard way, one undeliverable send at a time.
+        warnings.append(
+            "No WhatsApp evidence found for this lead (add a 'WhatsApp Confidence' column — "
+            "e.g. confirm with a wa.me click-to-chat check) — it's been added, but try email "
+            "first or verify before a WhatsApp cold-outreach attempt."
+        )
+
     notes, context_warnings = _build_notes(normalized)
     warnings.extend(context_warnings)
 
@@ -322,6 +383,8 @@ def map_row(row: dict[str, str]) -> MappedLead | None:
         "country": clamp("country", _lookup(normalized, "country")) or "US",
         "website": clamp("website", website),
         "email_confidence": email_confidence,
+        "whatsapp_confidence": whatsapp_confidence,
+        "whatsapp_evidence": clamp("whatsapp_evidence", whatsapp_evidence),
         "whatsapp_opt_in": False,
         "email_opt_in": False,
         "opt_out": False,

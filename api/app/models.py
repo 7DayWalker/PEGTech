@@ -198,6 +198,23 @@ class Lead(Base):
     website: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     email_confidence: Mapped[str] = mapped_column(String(20), default="none")
     email_source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Research-time signal (set at CSV import, mirrors email_confidence) —
+    # distinct from whatsapp_unreachable below, which is a post-send
+    # signal. This one answers "did the research turn up any evidence this
+    # business is reachable on WhatsApp at all" (e.g. a WhatsApp contact
+    # button on their Google Business Profile or website, or someone
+    # manually confirming the number via a wa.me click-to-chat check)
+    # before a single message is ever sent. Expected values: "verified"
+    # (a wa.me check or equivalent actually confirmed it), "claimed" (a
+    # WhatsApp button/link was found but not personally confirmed), or
+    # "none" (no evidence found — this is the default, since without ad
+    # spend WhatsApp cold outreach needs leads worth the attempt).
+    whatsapp_confidence: Mapped[str] = mapped_column(String(20), default="none")
+    # Free text noting *where* that evidence came from, e.g. "Google
+    # Business Profile Message button" or "Confirmed via wa.me link
+    # 2026-11-30" — kept distinct from email_source for the same reason
+    # the confidence fields are distinct.
+    whatsapp_evidence: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     # Set when a real (non-skipped) WhatsApp send attempt comes back with
     # Meta's "Message Undeliverable" signal — the closest thing to "this

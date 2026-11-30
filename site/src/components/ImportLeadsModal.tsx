@@ -27,8 +27,8 @@ type Props = {
 };
 
 const TEMPLATE_CSV =
-  "Business Name,Contact Name,Phone,Email,Website,Address,City,State,Country,Service,Score,Source,Notes\n" +
-  'Example Plumbing Co,John Doe,+1 555 123 4567,,,123 Main St,Austin,TX,US,Plumbing,WARM,Local research,"No website found — good candidate"\n';
+  "Business Name,Contact Name,Phone,Email,Website,Address,City,State,Country,Service,Score,Source,WhatsApp Confidence,WhatsApp Evidence,Notes\n" +
+  'Example Plumbing Co,John Doe,+1 555 123 4567,,,123 Main St,Austin,TX,US,Plumbing,WARM,Local research,Verified,"Confirmed via wa.me click-to-chat link","No website found — good candidate"\n';
 
 function downloadTemplate() {
   const blob = new Blob([TEMPLATE_CSV], { type: "text/csv" });
@@ -109,6 +109,15 @@ export function ImportLeadsModal({ isOpen, onClose, onImported }: Props) {
               automatically. Column headers are matched loosely — common names like "Business", "Phone",
               "Email", "City" etc. all work. Re-uploading an updated sheet is safe: matching rows enrich
               existing leads instead of creating duplicates.
+            </p>
+
+            <p className="text-xs text-amber-300/90 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2">
+              Since outreach is WhatsApp-first right now (no paid ads running), add a{" "}
+              <span className="text-white font-medium">WhatsApp Confidence</span> column before uploading —
+              Verified/Claimed/leave blank — ideally backed by a quick{" "}
+              <code className="text-[11px]">wa.me/&lt;number&gt;</code> click-to-chat check, or evidence like
+              a WhatsApp button on their Google Business Profile or website. Leads with no evidence still
+              import, just flagged, since there's no way to be 100% certain before a real send.
             </p>
 
             <button

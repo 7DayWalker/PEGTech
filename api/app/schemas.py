@@ -247,6 +247,11 @@ class LeadBase(BaseModel):
     website: Optional[str] = Field(None, max_length=500)
     email_confidence: Optional[str] = Field("none", max_length=20)
     email_source: Optional[str] = Field(None, max_length=255)
+    # Research-time WhatsApp-reachability signal — see Lead model comment.
+    # Settable like email_confidence (bulk import's the normal way in),
+    # not auto-managed like whatsapp_unreachable below.
+    whatsapp_confidence: Optional[str] = Field("none", max_length=20)
+    whatsapp_evidence: Optional[str] = Field(None, max_length=255)
     whatsapp_opt_in: Optional[bool] = False
     email_opt_in: Optional[bool] = False
     opt_out: Optional[bool] = False
@@ -275,6 +280,8 @@ class LeadUpdate(BaseModel):
     website: Optional[str] = Field(None, max_length=500)
     email_confidence: Optional[str] = Field(None, max_length=20)
     email_source: Optional[str] = Field(None, max_length=255)
+    whatsapp_confidence: Optional[str] = Field(None, max_length=20)
+    whatsapp_evidence: Optional[str] = Field(None, max_length=255)
     whatsapp_opt_in: Optional[bool] = None
     email_opt_in: Optional[bool] = None
     opt_out: Optional[bool] = None
