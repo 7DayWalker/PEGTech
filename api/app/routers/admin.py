@@ -412,8 +412,27 @@ def draft_outreach(lead_id: int, payload: schemas.OutreachDraftIn, request: Requ
     # live conversation, or just the one-line {{2}} hook when this will
     # go out through the cold-outreach template instead.
     cold_template = payload.channel == "whatsapp" and not is_within_whatsapp_service_window(db, lead_id=lead.id)
+    # Pull in the real conversation so far on this channel — without this,
+    # a lead who's already mid-conversation (e.g. just asked "how do we
+    # go about it?") gets handed a fresh cold-outreach pitch instead of a
+    # reply, since being "first touch" was otherwise just assumed.
+    history_rows = (
+        db.query(models.MessageLog)
+        .filter(
+            models.MessageLog.lead_id == lead.id,
+            models.MessageLog.channel == payload.channel,
+        )
+        .order_by(models.MessageLog.created_at.desc())
+        .limit(outreach_drafting.MAX_HISTORY_MESSAGES)
+        .all()
+    )
+    history = [
+        {"direction": row.direction, "body": row.body}
+        for row in reversed(history_rows)  # oldest first, to read as a transcript
+    ]
     result = outreach_drafting.draft_outreach_ai(
         lead, payload.channel, key_points=payload.key_points, cold_template=cold_template,
+        history=history,
     )
     return result
 

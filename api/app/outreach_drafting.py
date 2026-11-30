@@ -19,6 +19,11 @@ from app import ai_client, models, services
 logger = logging.getLogger("pegtech.outreach_drafting")
 
 _MAX_NOTES_CHARS = 2000
+# Keep the transcript bounded — a long-running lead could have dozens of
+# messages logged, and the draft only needs enough recent context to
+# reply sensibly, not the entire history.
+MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_CHARS = 3000
 
 _EMAIL_SYSTEM_PROMPT = (
     "You are a sales rep at PEGTech, a growth/marketing agency that helps "
@@ -39,6 +44,26 @@ _EMAIL_SYSTEM_PROMPT = (
     'tags — no inline styles, no images, no markdown>"}'
 )
 
+# Used instead of _EMAIL_SYSTEM_PROMPT when this lead has already replied
+# to a prior email — same reasoning as _WHATSAPP_REPLY_SYSTEM_PROMPT.
+_EMAIL_REPLY_SYSTEM_PROMPT = (
+    "You are a sales rep at PEGTech, a growth/marketing agency that helps "
+    "home-services contractors get more customers. You are CONTINUING an "
+    "existing email conversation with a prospect — a transcript of the "
+    "most recent messages is given below ('Them' = the prospect, 'You' = "
+    "PEGTech's own prior messages). Write ONLY the next email, as a "
+    "direct, natural reply: answer whatever they just asked or respond "
+    "to what they said. Do NOT reintroduce yourself or repeat the "
+    "original pitch — you're already past that, they're engaged. Keep it "
+    "short and to the point. Do NOT commit to specific prices, contract "
+    "terms, timelines, or guarantees — offer a call for those specifics "
+    "if asked. "
+    "Respond with ONLY a JSON object, no markdown fences, no commentary: "
+    '{"subject": "<short subject line, e.g. "Re: ..." if replying>", '
+    '"body_html": "<the email body as simple HTML using only <p> and <br> '
+    'tags — no inline styles, no images, no markdown>"}'
+)
+
 _WHATSAPP_SYSTEM_PROMPT = (
     "You are a sales rep at PEGTech, a growth/marketing agency that helps "
     "home-services contractors (roofing, restoration, remodeling and "
@@ -52,6 +77,29 @@ _WHATSAPP_SYSTEM_PROMPT = (
     "contract terms, timelines, or guarantees. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"body": "<the plain-text WhatsApp message>"}'
+)
+
+# Used instead of _WHATSAPP_SYSTEM_PROMPT whenever there's already a real
+# back-and-forth with this lead — being inside the 24h service window at
+# all means they messaged in at least once, so "first-touch" framing is
+# never actually correct there; this is what was producing a fresh cold
+# pitch in reply to a contact who'd already said "How do we go about it?"
+# instead of answering them.
+_WHATSAPP_REPLY_SYSTEM_PROMPT = (
+    "You are a sales rep at PEGTech, a growth/marketing agency that helps "
+    "home-services contractors get more customers. You are CONTINUING an "
+    "existing WhatsApp conversation with a prospect — a transcript of the "
+    "most recent messages is given below ('Them' = the prospect, 'You' = "
+    "PEGTech's own prior messages). Write ONLY the next message, as a "
+    "direct, natural continuation: answer whatever they just asked, "
+    "confirm next steps, or respond to what they said. Do NOT "
+    "reintroduce yourself, do NOT repeat the original pitch or ask if "
+    "they're interested again — you're already past that, they're "
+    "engaged. Keep it short, like a real WhatsApp reply (1-3 sentences). "
+    "Do NOT commit to specific prices, contract terms, timelines, or "
+    "guarantees — offer a call for those specifics if asked. "
+    "Respond with ONLY a JSON object, no markdown fences, no commentary: "
+    '{"body": "<the plain-text WhatsApp reply>"}'
 )
 
 # Used instead of _WHATSAPP_SYSTEM_PROMPT when the lead hasn't messaged in
@@ -87,7 +135,25 @@ _WHATSAPP_COLD_HOOK_SYSTEM_PROMPT = (
 _VALID_CHANNELS = {"email", "whatsapp"}
 
 
-def _build_prompt(lead: models.Lead, key_points: Optional[str]) -> str:
+def _format_history(history: list[dict]) -> str:
+    """history items: {"direction": "inbound"|"outbound", "body": str}, oldest
+    first. 'inbound' = the prospect, 'outbound' = PEGTech. Trimmed to the
+    most recent MAX_HISTORY_MESSAGES, then hard-capped on characters too
+    in case a few messages are unusually long."""
+    recent = history[-MAX_HISTORY_MESSAGES:]
+    lines = []
+    for item in recent:
+        speaker = "Them" if item.get("direction") == "inbound" else "You"
+        body = (item.get("body") or "").strip()
+        if body:
+            lines.append(f"{speaker}: {body}")
+    transcript = "\n".join(lines)
+    if len(transcript) > MAX_HISTORY_CHARS:
+        transcript = transcript[-MAX_HISTORY_CHARS:]
+    return transcript
+
+
+def _build_prompt(lead: models.Lead, key_points: Optional[str], history: Optional[list[dict]] = None) -> str:
     lines = [f"Business: {lead.business_name or lead.name}"]
     if lead.name and lead.name != lead.business_name:
         lines.append(f"Contact name (use if it reads naturally, otherwise address the business): {lead.name}")
@@ -105,11 +171,25 @@ def _build_prompt(lead: models.Lead, key_points: Optional[str]) -> str:
         lines.append(f"Research notes:\n{notes}")
     if key_points:
         lines.append(f"Staff-requested talking points to include: {key_points.strip()}")
+    if history:
+        transcript = _format_history(history)
+        if transcript:
+            lines.append(f"Recent conversation so far (oldest first):\n{transcript}")
     return "\n".join(lines)
 
 
 def _strip_html(html: str) -> str:
     return re.sub(r"<[^>]+>", " ", html).strip()
+
+
+def _fallback_reply() -> str:
+    """Rule-based fallback for when no AI provider answers BUT this lead is
+    already mid-conversation. The rule-based path has no real
+    comprehension of the transcript, so it deliberately doesn't try to
+    answer anything specific — it just avoids the worse failure mode of
+    repeating a cold pitch at someone who already replied, and prompts
+    staff to fill in specifics themselves."""
+    return "Thanks for following up! Let me get you the details — one moment."
 
 
 def _fallback_whatsapp(lead: models.Lead) -> str:
@@ -136,7 +216,7 @@ def _fallback_cold_hook(lead: models.Lead) -> str:
 
 
 def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str] = None,
-                       cold_template: bool = False) -> dict:
+                       cold_template: bool = False, history: Optional[list[dict]] = None) -> dict:
     """Returns {subject: str | None, body: str, ai_provider: str | None}.
     `body` is HTML for email (to match how the email send path already
     treats the compose box's body as body_html — see notifications.
@@ -151,16 +231,27 @@ def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str]
     message, since the template already supplies its own greeting/CTA.
     Callers should derive this from whatsapp_window.is_within_whatsapp_service_window,
     the same check the actual send path uses, so the draft always matches
-    what will really be sent."""
+    what will really be sent.
+
+    `history` — prior messages with this lead on this channel (oldest
+    first), as [{"direction": "inbound"|"outbound", "body": str}, ...].
+    When non-empty, this switches to a REPLY-style prompt instead of the
+    first-touch one — being in the 24h window at all already implies at
+    least one inbound message exists, so without this a draft would keep
+    re-pitching a lead who's already mid-conversation and asking a direct
+    question, instead of answering them."""
     channel = channel.strip().lower()
     if channel not in _VALID_CHANNELS:
         raise ValueError(f"Unknown channel: {channel!r} (expected 'email' or 'whatsapp')")
 
-    prompt = _build_prompt(lead, key_points)
+    has_history = bool(history)
+    prompt = _build_prompt(lead, key_points, history=history)
     if channel == "email":
-        system = _EMAIL_SYSTEM_PROMPT
+        system = _EMAIL_REPLY_SYSTEM_PROMPT if has_history else _EMAIL_SYSTEM_PROMPT
     elif cold_template:
         system = _WHATSAPP_COLD_HOOK_SYSTEM_PROMPT
+    elif has_history:
+        system = _WHATSAPP_REPLY_SYSTEM_PROMPT
     else:
         system = _WHATSAPP_SYSTEM_PROMPT
     result = ai_client.ai_complete_json(prompt, system=system, temperature=0.6, max_tokens=500)
@@ -186,13 +277,24 @@ def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str]
 
     # No provider answered, or the answer was unusable — degrade to the
     # existing rule-based template rather than leaving the draft empty.
+    # cold_template takes priority over has_history here, same as the
+    # system-prompt choice above: a lead outside the 24h window needs the
+    # {{2}} hook format regardless of how much (now-stale) history exists,
+    # since that's what's actually going to be sent. Mid-conversation
+    # (has_history, not cold_template), the rule-based fallback can't
+    # actually read the transcript, so it deliberately stays generic
+    # instead of confidently re-pitching someone who's already engaged.
+    if cold_template:
+        return {"subject": None, "body": _fallback_cold_hook(lead), "ai_provider": None}
+    if has_history:
+        if channel == "email":
+            return {"subject": "Re: following up", "body": f"<p>{_fallback_reply()}</p>", "ai_provider": None}
+        return {"subject": None, "body": _fallback_reply(), "ai_provider": None}
     if channel == "email":
         fallback = services.draft_email(
             lead_name=lead.name, business_name=lead.business_name,
             service=lead.service, key_points=key_points,
         )
         return {"subject": fallback["subject"], "body": fallback["body_html"], "ai_provider": None}
-    elif cold_template:
-        return {"subject": None, "body": _fallback_cold_hook(lead), "ai_provider": None}
     else:
         return {"subject": None, "body": _fallback_whatsapp(lead), "ai_provider": None}
