@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app import config, models
 from app import schemas
+from app import phone_utils
 from app.deps import require_staff
 from app import notifications
 from app.integrations import whatsapp_client as wa_client
@@ -146,7 +147,8 @@ async def whatsapp_lead_media(lead_id: int, file: UploadFile = File(...), captio
     if not lead.phone:
         raise HTTPException(status_code=400, detail="This lead has no phone number on file.")
     message_log = await _send_whatsapp_media_common(
-        db, lead.phone, file, caption, lead_id=lead_id, client_id=None, sent_by_id=staff.id,
+        db, phone_utils.to_e164(lead.phone, lead.country), file, caption,
+        lead_id=lead_id, client_id=None, sent_by_id=staff.id,
     )
     _maybe_advance_new_to_contacted(db, lead, message_log)
     return message_log
@@ -202,7 +204,8 @@ async def whatsapp_client_media(client_id: int, file: UploadFile = File(...), ca
     if not client.phone:
         raise HTTPException(status_code=400, detail="This client has no phone number on file.")
     return await _send_whatsapp_media_common(
-        db, client.phone, file, caption, lead_id=None, client_id=client_id, sent_by_id=staff.id,
+        db, phone_utils.to_e164(client.phone), file, caption,
+        lead_id=None, client_id=client_id, sent_by_id=staff.id,
     )
 
 

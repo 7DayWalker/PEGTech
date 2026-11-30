@@ -5,6 +5,7 @@ a lead is opted in to the relevant channel.
 """
 from sqlalchemy.orm import Session
 from app import config, models
+from app import phone_utils
 from app.integrations.email_client import send_email
 from app.integrations.whatsapp_client import send_whatsapp_template, send_whatsapp_text
 from app.whatsapp_window import is_within_whatsapp_service_window
@@ -109,13 +110,14 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
     wrapping a "you've been qualified!" stage update inside that pitch
     would read as a mismatched, doubled-up message. Those callers just
     get the plain "needs a template, here's why" status instead."""
+    formatted_phone = phone_utils.to_e164(lead.phone, lead.country)
     if not lead.phone:
         result = {"status": "failed", "error": "Lead has no phone number on file."}
     else:
         within_window = is_within_whatsapp_service_window(db, lead_id=lead.id)
         name = lead.name or lead.business_name or "there"
         if within_window or allow_cold_template:
-            result = _send_whatsapp_routed(lead.phone, message, within_window, name)
+            result = _send_whatsapp_routed(formatted_phone, message, within_window, name)
         else:
             result = {
                 "status": "skipped_outside_window",
@@ -126,7 +128,12 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
                 ),
             }
     return _log(
-        db, channel="whatsapp", lead_id=lead.id, to_address=lead.phone or "",
+        # Logged as the actual E.164 value sent (not the raw as-entered
+        # string) so a failed send's history shows exactly what Meta was
+        # asked to deliver to — important for telling "bad number format"
+        # apart from "not a WhatsApp account" when troubleshooting a
+        # 131026 failure.
+        db, channel="whatsapp", lead_id=lead.id, to_address=formatted_phone or "",
         body=message, trigger=trigger,
         status=result["status"], provider_id=result.get("provider_id"),
         error=result.get("error"), sent_by_id=sent_by_id,
@@ -159,12 +166,13 @@ def send_client_whatsapp(db: Session, client: models.Client, message: str,
     # properly needs inbound messages to also resolve/attribute a Client
     # when the sender matches one, which is a separate piece of work.
     # Left as free-text-always, matching existing (working) behavior.
+    formatted_phone = phone_utils.to_e164(client.phone)
     if not client.phone:
         result = {"status": "failed", "error": "Client has no phone number on file."}
     else:
-        result = send_whatsapp_text(client.phone, message)
+        result = send_whatsapp_text(formatted_phone, message)
     return _log(
-        db, channel="whatsapp", client_id=client.id, to_address=client.phone or "",
+        db, channel="whatsapp", client_id=client.id, to_address=formatted_phone or "",
         body=message, trigger=trigger,
         status=result["status"], provider_id=result.get("provider_id"),
         error=result.get("error"), sent_by_id=sent_by_id,
