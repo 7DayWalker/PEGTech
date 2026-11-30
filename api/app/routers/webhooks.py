@@ -36,7 +36,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
-from app import config, models
+from app import config, models, notifications
 from app.db import get_db
 from app.integrations import whatsapp_client as wa_client
 from app.phone_utils import phones_match as _phones_match
@@ -347,4 +347,17 @@ def _handle_status_updates(db: Session, value: dict) -> None:
             errors = status_event.get("errors") or []
             if errors:
                 log.error = errors[0].get("title") or errors[0].get("message")
+        # This is where Meta's REAL "Message Undeliverable" verdict shows
+        # up for most sends — the initial POST to /messages usually
+        # returns 200 (accepted for delivery) even for a number that
+        # turns out not to be reachable; Meta only reports the actual
+        # delivery failure later, asynchronously, right here. The
+        # synchronous failure path in notifications.py only catches
+        # sends Meta rejects immediately (bad template params, auth
+        # errors, etc.) — so whatsapp_unreachable has to be updated from
+        # both places to not miss the common case.
+        if log.lead_id:
+            lead = db.get(models.Lead, log.lead_id)
+            if lead:
+                notifications.mark_whatsapp_reachability(lead, {"status": new_status, "error": log.error})
         db.commit()
