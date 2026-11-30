@@ -199,6 +199,16 @@ class Lead(Base):
     email_confidence: Mapped[str] = mapped_column(String(20), default="none")
     email_source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Set when a real (non-skipped) WhatsApp send attempt comes back with
+    # Meta's "Message Undeliverable" signal — the closest thing to "this
+    # number isn't reachable on WhatsApp" the Cloud API exposes (there's no
+    # pre-send check for that). Surfaced in the Leads list and Message
+    # Center so staff stop retrying a dead channel, and used to
+    # auto-disable whatsapp_opt_in so automatic stage-change notifications
+    # stop wasting attempts too. Cleared automatically the moment a send to
+    # this lead actually succeeds, in case the cause was transient.
+    whatsapp_unreachable: Mapped[bool] = mapped_column(Boolean, default=False)
+    whatsapp_unreachable_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     opt_out: Mapped[bool] = mapped_column(Boolean, default=False)
     unsubscribe_token: Mapped[Optional[str]] = mapped_column(String(255), unique=True, index=True, nullable=True)

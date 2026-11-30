@@ -150,6 +150,12 @@ async def whatsapp_lead_media(lead_id: int, file: UploadFile = File(...), captio
         db, phone_utils.to_e164(lead.phone, lead.country), file, caption,
         lead_id=lead_id, client_id=None, sent_by_id=staff.id,
     )
+    # Same undeliverable-number bookkeeping as a text/template send below —
+    # a media send is just as real a signal of reachability, and shouldn't
+    # leave whatsapp_unreachable stale if this happens to be the first
+    # attempt that actually resolves the question either way.
+    notifications.mark_whatsapp_reachability(lead, {"status": message_log.status, "error": message_log.error})
+    db.commit()
     _maybe_advance_new_to_contacted(db, lead, message_log)
     return message_log
 

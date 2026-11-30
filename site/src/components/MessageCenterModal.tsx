@@ -41,6 +41,12 @@ type Props = {
   entityName: string;
   hasEmail: boolean;
   hasPhone: boolean;
+  /** Leads only — set server-side the moment a real WhatsApp send to this
+   * lead came back "Message Undeliverable" (Meta error 131026, the
+   * closest signal the Cloud API gives for "this number isn't on
+   * WhatsApp"). Surfaces a one-click "switch to email" banner here
+   * instead of staff rediscovering the same failure by trying again. */
+  whatsappUnreachable?: boolean;
   /** Called after a message successfully sends — e.g. a lead may have just
    * auto-advanced stage (New -> Contacted), so the caller should refetch. */
   onSent?: () => void;
@@ -74,7 +80,7 @@ type WhatsAppWindow = {
 
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024; // keep in sync with api/app/routers/messaging.py
 
-export function MessageCenterModal({ isOpen, onClose, entityType, entityId, entityName, hasEmail, hasPhone, onSent }: Props) {
+export function MessageCenterModal({ isOpen, onClose, entityType, entityId, entityName, hasEmail, hasPhone, whatsappUnreachable, onSent }: Props) {
   const { show } = useToast();
   const [tab, setTab] = useState<"email" | "whatsapp">(hasEmail ? "email" : "whatsapp");
   const [subject, setSubject] = useState("");
@@ -221,6 +227,11 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         show(data?.error || "Outside WhatsApp's 24h window and no template is set up — logged but not delivered.", "error");
       } else if (res.ok) {
         show(data?.error || "Send failed — see history above.", "error");
+        // A failed WhatsApp send may have just flipped this lead's
+        // whatsapp_unreachable flag server-side — refresh so the "switch
+        // to email" banner above shows up immediately instead of only
+        // after the modal's reopened.
+        onSent?.();
       } else {
         show(data?.detail || "Couldn't send message.", "error");
       }
@@ -260,6 +271,22 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
 
         {!hasEmail && tab === "email" && <p className="text-xs text-amber-400 flex-shrink-0 mb-2">No email address on file.</p>}
         {!hasPhone && tab === "whatsapp" && <p className="text-xs text-amber-400 flex-shrink-0 mb-2">No phone number on file.</p>}
+        {hasPhone && tab === "whatsapp" && entityType === "leads" && whatsappUnreachable && (
+          <div className="flex items-center justify-between gap-3 flex-shrink-0 mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2">
+            <p className="text-xs text-red-300">
+              A WhatsApp send to this lead previously came back "Message undeliverable" — this number may not
+              be on WhatsApp. Retrying won't fix that on its own.
+            </p>
+            {hasEmail && (
+              <button
+                onClick={() => setTab("email")}
+                className="shrink-0 text-xs px-3 py-1.5 rounded-lg border border-red-500/30 text-red-200 hover:bg-red-500/10 transition-colors whitespace-nowrap"
+              >
+                Switch to email
+              </button>
+            )}
+          </div>
+        )}
         {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && (
           <p className="text-xs flex-shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
             {waWindow.cold_template_configured

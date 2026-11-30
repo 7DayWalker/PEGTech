@@ -3,6 +3,7 @@ Notification orchestration: logs every send attempt to MessageLog, and
 triggers automatic lead-stage-change notifications (email + WhatsApp) when
 a lead is opted in to the relevant channel.
 """
+from datetime import datetime
 from sqlalchemy.orm import Session
 from app import config, models
 from app import phone_utils
@@ -100,6 +101,32 @@ def _send_whatsapp_routed(to: str, message: str, is_within_window: bool, contact
     )
 
 
+def mark_whatsapp_reachability(lead: models.Lead, result: dict) -> None:
+    """Keeps Lead.whatsapp_unreachable in sync with the one real signal
+    the Cloud API ever gives for "this number isn't reachable on
+    WhatsApp" — there is no pre-send check, so the only way to learn this
+    is a real (non-skipped) send attempt coming back with Meta's "Message
+    Undeliverable" title (error 131026). Only matches on that specific
+    wording, deliberately — other "failed" causes (billing, rate limits,
+    a paused template) aren't about this one number and shouldn't flip a
+    per-lead flag or silently opt a lead out of future WhatsApp contact.
+    Self-heals: a later send that actually goes through clears it, in
+    case the original cause was transient or staff fixed the number."""
+    status = result.get("status")
+    if status in ("sent", "delivered", "read"):
+        if lead.whatsapp_unreachable:
+            lead.whatsapp_unreachable = False
+            lead.whatsapp_unreachable_at = None
+        return
+    if status == "failed" and "undeliverable" in (result.get("error") or "").lower():
+        lead.whatsapp_unreachable = True
+        lead.whatsapp_unreachable_at = datetime.utcnow()
+        # Stop automatic stage-change notifications from repeatedly
+        # retrying a dead number — a manual resend from the Message
+        # Center is still always available regardless of this flag.
+        lead.whatsapp_opt_in = False
+
+
 def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
                         trigger: str = "manual", sent_by_id: int | None = None,
                         allow_cold_template: bool = True) -> models.MessageLog:
@@ -127,6 +154,7 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
                     "— it was still sent by email if they're opted in there."
                 ),
             }
+    mark_whatsapp_reachability(lead, result)
     return _log(
         # Logged as the actual E.164 value sent (not the raw as-entered
         # string) so a failed send's history shows exactly what Meta was

@@ -16,7 +16,7 @@ import { MessageCenterModal } from "../../components/MessageCenterModal";
 import { ImportLeadsModal } from "../../components/ImportLeadsModal";
 import {
   ArrowLeft, Plus, Mail, Pencil, Trash2, Phone, MessageSquare,
-  ArrowRight, Trophy, LayoutGrid, Rows3, Upload, Sparkles,
+  ArrowRight, Trophy, LayoutGrid, Rows3, Upload, Sparkles, AlertTriangle,
 } from "lucide-react";
 
 type Lead = {
@@ -40,6 +40,11 @@ type Lead = {
   ai_score?: number | null;
   ai_score_reason?: string | null;
   ai_score_provider?: string | null;
+  // Set server-side the moment a real WhatsApp send to this lead comes
+  // back "Message Undeliverable" (Meta error 131026) — see
+  // app/notifications.py. Surfaced here so staff don't keep retrying a
+  // dead number from the list view either.
+  whatsapp_unreachable?: boolean;
 };
 
 /** Priority-badge color for an AI score — reuses the same HOT/WARM/COLD
@@ -103,6 +108,18 @@ export function LeadsAdmin() {
   }
 
   useEffect(() => load(), []);
+
+  // Keep an open Message Center modal's lead in sync with the list's own
+  // refreshes (e.g. the background poll below, or the modal's own
+  // onSent callback after a send) — otherwise a server-side flag like
+  // whatsapp_unreachable that just flipped mid-session wouldn't show up
+  // in the modal until it was closed and reopened.
+  useEffect(() => {
+    if (!messagingLead) return;
+    const fresh = leads.find((l) => l.id === messagingLead.id);
+    if (fresh && fresh !== messagingLead) setMessagingLead(fresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leads]);
 
   // Deep-link support: ?lead=<id>&action=edit|message — lets the Dashboard's
   // Daily Briefing open the exact flagged lead directly instead of dumping
@@ -390,7 +407,19 @@ export function LeadsAdmin() {
                           <td className="px-5 py-3 text-gray-400">
                             <div className="flex flex-col gap-0.5">
                               {l.email && <span className="flex items-center gap-1.5"><Mail size={12} />{l.email}</span>}
-                              {l.phone && <span className="flex items-center gap-1.5"><Phone size={12} />{l.phone}</span>}
+                              {l.phone && (
+                                <span className="flex items-center gap-1.5">
+                                  <Phone size={12} />{l.phone}
+                                  {l.whatsapp_unreachable && (
+                                    <span
+                                      className="inline-flex items-center gap-1 text-[10px] text-amber-500"
+                                      title="Last WhatsApp send came back &quot;Message undeliverable&quot; — this number may not be on WhatsApp. Try email instead."
+                                    >
+                                      <AlertTriangle size={11} /> Not on WhatsApp?
+                                    </span>
+                                  )}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-5 py-3 text-gray-300">{l.service || "—"}</td>
@@ -523,6 +552,7 @@ export function LeadsAdmin() {
           entityName={messagingLead.name}
           hasEmail={!!messagingLead.email}
           hasPhone={!!messagingLead.phone}
+          whatsappUnreachable={!!messagingLead.whatsapp_unreachable}
           onSent={load}
         />
       )}
@@ -598,6 +628,14 @@ function LeadCard({
           {lead.phone && (
             <span className="flex items-center gap-1.5 text-[11px] text-gray-500 truncate">
               <Phone size={10} className="shrink-0" />{lead.phone}
+              {lead.whatsapp_unreachable && (
+                <span
+                  className="inline-flex items-center gap-1 text-amber-500 shrink-0"
+                  title="Last WhatsApp send came back &quot;Message undeliverable&quot; — this number may not be on WhatsApp. Try email instead."
+                >
+                  <AlertTriangle size={10} /> Not on WhatsApp?
+                </span>
+              )}
             </span>
           )}
         </div>

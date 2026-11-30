@@ -294,6 +294,11 @@ class LeadOut(LeadBase):
     ai_score_reason: Optional[str] = None
     ai_score_provider: Optional[str] = None
     ai_scored_at: Optional[datetime] = None
+    # System-managed — set automatically when a real WhatsApp send attempt
+    # comes back "Message Undeliverable"; never settable via LeadCreate/
+    # LeadUpdate. See app/notifications.py.
+    whatsapp_unreachable: bool = False
+    whatsapp_unreachable_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
