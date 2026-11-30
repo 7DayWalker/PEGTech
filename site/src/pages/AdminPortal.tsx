@@ -290,83 +290,11 @@ export function AdminPortal() {
             ))}
           </div>
 
-          {/* "Ask your dashboard" — natural-language query over real business data */}
-          <Card padding="lg" className="mb-8">
-            <div className="flex items-center gap-2 mb-1">
-              <div className="w-8 h-8 rounded-lg bg-gemini-gradient flex items-center justify-center shrink-0">
-                <Bot size={16} className="text-white" />
-              </div>
-              <h3 className="text-lg font-bold text-white">Ask your dashboard</h3>
-            </div>
-            <p className="text-xs text-gray-500 mb-4 ml-10">
-              Answers are grounded only in your real leads, clients, escalations, and bookings data — it'll say so if something isn't in there, rather than guess.
-            </p>
-
-            {dashHistory.length > 0 && (
-              <div className="space-y-3 mb-4 max-h-80 overflow-y-auto pr-1">
-                {dashHistory.map((turn, i) => (
-                  <div key={i} className="space-y-1.5">
-                    <p className="text-sm text-gray-200 font-medium ml-10">{turn.question}</p>
-                    <div className="flex items-start gap-2 ml-10">
-                      <div className="w-5 h-5 rounded-md bg-dark-700 flex items-center justify-center shrink-0 mt-0.5">
-                        <Sparkles size={10} className="text-gemini-purple" />
-                      </div>
-                      <p className="text-sm text-gray-300 bg-white/[0.03] border border-white/10 rounded-xl rounded-tl-sm px-3 py-2 flex-1">
-                        {turn.answer}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {dashLoading && (
-              <div className="flex items-center gap-1.5 ml-10 mb-4">
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className="w-1.5 h-1.5 rounded-full bg-gray-500 animate-bounce"
-                    style={{ animationDelay: `${i * 0.15}s` }}
-                  />
-                ))}
-              </div>
-            )}
-
-            {dashHistory.length === 0 && !dashLoading && (
-              <div className="flex flex-wrap gap-2 mb-4 ml-10">
-                {DASHBOARD_QUERY_EXAMPLES.map((q) => (
-                  <button
-                    key={q}
-                    onClick={() => askDashboard(q)}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] text-gray-400 hover:bg-white/[0.08] hover:text-gray-200 transition-colors"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="flex gap-2 ml-10">
-              <input
-                value={dashQuestion}
-                onChange={(e) => setDashQuestion(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && askDashboard()}
-                placeholder="Ask about your leads, clients, escalations, bookings…"
-                disabled={dashLoading}
-                className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-gemini-purple/50 focus:border-transparent disabled:opacity-60"
-              />
-              <button
-                onClick={() => askDashboard()}
-                disabled={dashLoading || !dashQuestion.trim()}
-                className="flex items-center justify-center w-10 h-10 shrink-0 rounded-xl bg-gemini-gradient text-white disabled:opacity-40 hover:opacity-90 active:scale-95 transition-all"
-                aria-label="Ask"
-              >
-                <Send size={16} />
-              </button>
-            </div>
-          </Card>
-
-          {/* Daily Briefing — "what needs attention today" */}
+          {/* Daily Briefing — "what needs attention today". Moved ahead of
+              the Ask-your-dashboard/Top-Priority-Leads row below: it's the
+              most time-sensitive content on the page (and only renders at
+              all when there's something to flag), so it shouldn't split
+              the two-column row underneath it. */}
           {!briefingLoading && briefing && briefing.items?.length > 0 && (
             <Card padding="lg" className="mb-8">
               <div className="flex items-center justify-between mb-4">
@@ -433,44 +361,127 @@ export function AdminPortal() {
             </Card>
           )}
 
-          {/* Top priority leads — highest AI-scored leads not yet won/lost */}
-          {!topLeadsLoading && topLeads.length > 0 && (
-            <Card padding="lg" className="mb-8">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <TrendingUp size={18} className="text-gemini-purple" />
-                  Top Priority Leads
-                </h3>
-                <Link to="/admin/leads" className="text-xs text-gray-500 hover:text-gray-300 transition-colors">
-                  View all leads →
-                </Link>
+          {/* "Ask your dashboard" + "Top Priority Leads" side by side, so
+              staff reach Quick Actions without scrolling past two
+              full-width cards. The Q&A card takes the full row on its own
+              (lg:col-span-2) whenever there are no top leads to show yet
+              — still loading, or every lead's already past New/Qualified
+              — so it never sits awkwardly half-width next to empty space. */}
+          <div className="grid lg:grid-cols-2 gap-4 mb-8">
+            <Card padding="lg" className={!topLeadsLoading && topLeads.length > 0 ? "" : "lg:col-span-2"}>
+              <div className="flex items-center gap-2 mb-1">
+                <div className="w-8 h-8 rounded-lg bg-gemini-gradient flex items-center justify-center shrink-0">
+                  <Bot size={16} className="text-white" />
+                </div>
+                <h3 className="text-lg font-bold text-white">Ask your dashboard</h3>
               </div>
-              <div className="space-y-2">
-                {topLeads.map((lead: any) => (
-                  <Link
-                    key={lead.id}
-                    to={`/admin/leads?lead=${lead.id}&action=edit`}
-                    className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors"
-                  >
-                    <span
-                      className={`inline-flex items-center justify-center w-9 h-9 rounded-lg text-sm font-bold border shrink-0 ${aiScoreClasses(lead.ai_score)}`}
-                      title={lead.ai_score_reason || undefined}
-                    >
-                      {lead.ai_score}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-gray-200 truncate">
-                        {lead.business_name || lead.name}
-                      </p>
-                      {lead.ai_score_reason && (
-                        <p className="text-xs text-gray-500 truncate">{lead.ai_score_reason}</p>
-                      )}
+              <p className="text-xs text-gray-500 mb-4 ml-10">
+                Answers are grounded only in your real leads, clients, escalations, and bookings data — it'll say so if something isn't in there, rather than guess.
+              </p>
+
+              {dashHistory.length > 0 && (
+                <div className="space-y-3 mb-4 max-h-80 overflow-y-auto pr-1">
+                  {dashHistory.map((turn, i) => (
+                    <div key={i} className="space-y-1.5">
+                      <p className="text-sm text-gray-200 font-medium ml-10">{turn.question}</p>
+                      <div className="flex items-start gap-2 ml-10">
+                        <div className="w-5 h-5 rounded-md bg-dark-700 flex items-center justify-center shrink-0 mt-0.5">
+                          <Sparkles size={10} className="text-gemini-purple" />
+                        </div>
+                        <p className="text-sm text-gray-300 bg-white/[0.03] border border-white/10 rounded-xl rounded-tl-sm px-3 py-2 flex-1">
+                          {turn.answer}
+                        </p>
+                      </div>
                     </div>
-                  </Link>
-                ))}
+                  ))}
+                </div>
+              )}
+
+              {dashLoading && (
+                <div className="flex items-center gap-1.5 ml-10 mb-4">
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      className="w-1.5 h-1.5 rounded-full bg-gray-500 animate-bounce"
+                      style={{ animationDelay: `${i * 0.15}s` }}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {dashHistory.length === 0 && !dashLoading && (
+                <div className="flex flex-wrap gap-2 mb-4 ml-10">
+                  {DASHBOARD_QUERY_EXAMPLES.map((q) => (
+                    <button
+                      key={q}
+                      onClick={() => askDashboard(q)}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] text-gray-400 hover:bg-white/[0.08] hover:text-gray-200 transition-colors"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-2 ml-10">
+                <input
+                  value={dashQuestion}
+                  onChange={(e) => setDashQuestion(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && askDashboard()}
+                  placeholder="Ask about your leads, clients, escalations, bookings…"
+                  disabled={dashLoading}
+                  className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-gemini-purple/50 focus:border-transparent disabled:opacity-60"
+                />
+                <button
+                  onClick={() => askDashboard()}
+                  disabled={dashLoading || !dashQuestion.trim()}
+                  className="flex items-center justify-center w-10 h-10 shrink-0 rounded-xl bg-gemini-gradient text-white disabled:opacity-40 hover:opacity-90 active:scale-95 transition-all"
+                  aria-label="Ask"
+                >
+                  <Send size={16} />
+                </button>
               </div>
             </Card>
-          )}
+
+            {/* Top priority leads — highest AI-scored leads not yet won/lost */}
+            {!topLeadsLoading && topLeads.length > 0 && (
+              <Card padding="lg">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                    <TrendingUp size={18} className="text-gemini-purple" />
+                    Top Priority Leads
+                  </h3>
+                  <Link to="/admin/leads" className="text-xs text-gray-500 hover:text-gray-300 transition-colors">
+                    View all leads →
+                  </Link>
+                </div>
+                <div className="space-y-2">
+                  {topLeads.map((lead: any) => (
+                    <Link
+                      key={lead.id}
+                      to={`/admin/leads?lead=${lead.id}&action=edit`}
+                      className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors"
+                    >
+                      <span
+                        className={`inline-flex items-center justify-center w-9 h-9 rounded-lg text-sm font-bold border shrink-0 ${aiScoreClasses(lead.ai_score)}`}
+                        title={lead.ai_score_reason || undefined}
+                      >
+                        {lead.ai_score}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-gray-200 truncate">
+                          {lead.business_name || lead.name}
+                        </p>
+                        {lead.ai_score_reason && (
+                          <p className="text-xs text-gray-500 truncate">{lead.ai_score_reason}</p>
+                        )}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </Card>
+            )}
+          </div>
 
           {/* Quick actions */}
           <Card padding="lg" className="mb-8">
