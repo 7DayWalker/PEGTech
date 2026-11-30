@@ -11,10 +11,31 @@ window Meta requires a pre-approved message "template" instead. This client
 exposes both; wire up template sends once you've created & had templates
 approved in Meta Business Manager.
 """
+import re
+
 import httpx
 from app import config
 
 GRAPH_API_VERSION = "v21.0"
+
+# Meta rejects a template body parameter outright (error 132018 —
+# "Param text cannot have new-line/tab characters or more than 4
+# consecutive spaces") if it contains a newline, a tab, or a run of 5+
+# spaces. A hand-typed or AI-drafted message (e.g. one with paragraph
+# breaks) can easily trip this the moment it's used outside the 24h
+# window and gets substituted into the cold-outreach template instead of
+# sent as free text — so every param is sanitized right before the
+# request goes out, regardless of which caller built it, rather than
+# relying on every caller to remember to do it themselves.
+_TEMPLATE_PARAM_WHITESPACE_RE = re.compile(r"[\n\t\r]+| {5,}")
+
+
+def _sanitize_template_param(text: str) -> str:
+    """Collapses newlines/tabs and long runs of spaces down to a single
+    space so a template parameter never trips Meta's 132018 validation —
+    the message still reads fine as the single line a template variable
+    renders as anyway."""
+    return _TEMPLATE_PARAM_WHITESPACE_RE.sub(" ", text or "").strip()
 
 
 def _graph_url() -> str:
@@ -58,7 +79,7 @@ def send_whatsapp_template(to: str, template_name: str, language: str = "en_US",
     if params:
         components.append({
             "type": "body",
-            "parameters": [{"type": "text", "text": p} for p in params],
+            "parameters": [{"type": "text", "text": _sanitize_template_param(p)} for p in params],
         })
 
     payload = {
