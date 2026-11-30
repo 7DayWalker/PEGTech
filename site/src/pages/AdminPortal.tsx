@@ -9,10 +9,7 @@ import { Card } from "../components/Card";
 import { Container } from "../components/Section";
 import { Badge } from "../components/Badge";
 import { GlowBackground } from "../components/GlowBackground";
-import { Modal } from "../components/Modal";
-import { Textarea } from "../components/Input";
-import { Button } from "../components/Button";
-import { Users, Folder, Mail, BarChart3, AlertTriangle, RefreshCw, Sparkles, Flame, Eye, MessageCircle, Siren, TrendingUp, ExternalLink, Bot, Send } from "lucide-react";
+import { Users, Folder, Mail, BarChart3, AlertTriangle, RefreshCw, Sparkles, Flame, Eye, MessageCircle, Siren, TrendingUp, Bot, Send } from "lucide-react";
 
 const DASHBOARD_QUERY_EXAMPLES = [
   "How many hot leads are uncontacted right now?",
@@ -56,10 +53,6 @@ export function AdminPortal() {
   const [briefingLoading, setBriefingLoading] = useState(true);
   const [topLeads, setTopLeads] = useState<any[]>([]);
   const [topLeadsLoading, setTopLeadsLoading] = useState(true);
-  const [escalations, setEscalations] = useState<any[]>([]);
-  const [resolvingId, setResolvingId] = useState<number | null>(null);
-  const [viewingEscalation, setViewingEscalation] = useState<any | null>(null);
-  const [resolveNote, setResolveNote] = useState("");
   const [dashQuestion, setDashQuestion] = useState("");
   const [dashHistory, setDashHistory] = useState<DashboardQATurn[]>([]);
   const [dashLoading, setDashLoading] = useState(false);
@@ -118,32 +111,6 @@ export function AdminPortal() {
     }).catch(() => setTopLeadsLoading(false));
   }
 
-  function loadEscalations() {
-    api.get("/api/admin/escalations").then(async (res) => {
-      if (res.ok) {
-        const all = await res.json();
-        setEscalations(all.filter((e: any) => e.status === "queued"));
-      }
-    }).catch(() => {});
-  }
-
-  async function resolveEscalation(id: number, note?: string) {
-    setResolvingId(id);
-    try {
-      const res = await api.put(`/api/admin/escalations/${id}`, { resolve_note: note || "Resolved from dashboard." });
-      if (res.ok) {
-        setEscalations((prev) => prev.filter((e) => e.id !== id));
-        setViewingEscalation((prev: any) => (prev && prev.id === id ? null : prev));
-        loadStats();
-        show("Escalation resolved.", "success");
-      } else {
-        show("Couldn't resolve escalation.", "error");
-      }
-    } finally {
-      setResolvingId(null);
-    }
-  }
-
   async function askDashboard(text?: string) {
     const question = (text ?? dashQuestion).trim();
     if (!question || dashLoading) return;
@@ -168,29 +135,11 @@ export function AdminPortal() {
     }
   }
 
-  /** Clicking a flagged escalation anywhere on the dashboard opens this
-   * in place — it's the only record of a visitor-sourced escalation (no
-   * Lead/Client exists for an anonymous site visitor), and even for a
-   * client-sourced one, the triggering message lives in a different table
-   * than the Message Center reads from. A generic "go to the Leads/
-   * Clients list and find it yourself" link was the actual bug being
-   * fixed here. */
-  function openEscalation(id: number) {
-    const esc = escalations.find((e) => e.id === id);
-    if (!esc) {
-      show("That escalation was already resolved.", "success");
-      return;
-    }
-    setResolveNote("");
-    setViewingEscalation(esc);
-  }
-
   useEffect(() => {
     if (user && user.typ === "staff") {
       loadStats();
       loadBriefing();
       loadTopLeads();
-      loadEscalations();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
@@ -244,49 +193,65 @@ export function AdminPortal() {
             </Link>
           </div>
 
-          {/* Stats cards */}
-          <div className="grid md:grid-cols-4 gap-4 mb-8">
+          {/* Stats cards — each one is now a direct link into the section
+              it summarizes (previously a dead-end "Quick Actions" card
+              lower down the page duplicated three of these four
+              destinations; removed that section and folded Audit Reports,
+              its one unique destination, in here instead). */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8">
             {[
               {
                 label: "Clients",
                 value: stats.total_clients,
                 icon: Users,
                 color: "text-gemini-blue",
+                to: "/admin/clients",
               },
               {
                 label: "Projects",
                 value: stats.total_projects,
                 icon: Folder,
                 color: "text-green-400",
+                to: "/admin/projects",
               },
               {
                 label: "Leads",
                 value: stats.total_leads,
                 icon: Mail,
                 color: "text-purple-400",
+                to: "/admin/leads",
+              },
+              {
+                label: "Audit Reports",
+                value: stats.total_audits,
+                icon: BarChart3,
+                color: "text-gemini-blue",
+                to: "/admin/audits",
               },
               {
                 label: "Escalations",
                 value: stats.pending_escalations,
                 icon: AlertTriangle,
                 color: "text-orange-400",
+                to: "/admin/escalations",
               },
             ].map((stat) => (
-              <Card
-                key={stat.label}
-                padding="md"
-                className="group hover:bg-white/5"
-              >
-                <div className="flex justify-between items-start mb-2">
-                  <div className={`w-10 h-10 rounded-xl bg-dark-700 flex items-center justify-center ${stat.color}`}>
-                    <stat.icon size={20} />
+              <Link key={stat.label} to={stat.to}>
+                <Card
+                  padding="md"
+                  className="group hover:bg-white/5 hover:border-white/20 transition-colors h-full"
+                >
+                  <div className="flex justify-between items-start mb-2">
+                    <div className={`w-10 h-10 rounded-xl bg-dark-700 flex items-center justify-center ${stat.color}`}>
+                      <stat.icon size={20} />
+                    </div>
+                    <span className="text-xs text-gray-400">{stat.label}</span>
                   </div>
-                  <span className="text-xs text-gray-400">{stat.label}</span>
-                </div>
-                <div className="text-2xl font-bold text-white">
-                  {stat.value}
-                </div>
-              </Card>
+                  <div className="text-2xl font-bold text-white">
+                    {stat.value}
+                  </div>
+                </Card>
+              </Link>
             ))}
           </div>
 
@@ -328,16 +293,17 @@ export function AdminPortal() {
                   );
                   const rowClass = "flex items-start gap-3 p-2.5 rounded-lg hover:bg-white/5 transition-colors w-full text-left";
 
-                  // An escalation opens its own detail (transcript + AI
-                  // summary + resolve) in place — there's often no Lead/
-                  // Client record to deep-link to at all (an anonymous
-                  // website visitor isn't either), so this is the only
-                  // place that ever shows the actual flagged content.
+                  // An escalation deep-links to its own detail (transcript
+                  // + AI summary + resolve) on the dedicated Escalations
+                  // page — there's often no Lead/Client record to deep-link
+                  // to at all (an anonymous website visitor isn't either),
+                  // so that page is the only place that ever shows the
+                  // actual flagged content.
                   if (item.type === "pending_escalation") {
                     return (
-                      <button key={idx} onClick={() => openEscalation(item.escalation_id)} className={rowClass}>
+                      <Link key={idx} to={`/admin/escalations?escalation=${item.escalation_id}`} className={rowClass}>
                         {inner}
-                      </button>
+                      </Link>
                     );
                   }
 
@@ -483,204 +449,7 @@ export function AdminPortal() {
             )}
           </div>
 
-          {/* Quick actions */}
-          <Card padding="lg" className="mb-8">
-            <h3 className="text-lg font-bold text-white mb-6">
-              Quick Actions
-            </h3>
-            <div className="grid md:grid-cols-4 gap-4">
-              <Link
-                to="/admin/clients"
-                className="p-4 rounded-xl border border-white/10 hover:bg-white/5 hover:border-white/20 transition-colors text-center"
-              >
-                <Users size={24} className="mx-auto mb-2 text-gray-400 group-hover:text-gemini-blue transition-colors" />
-                <p className="text-sm font-medium text-gray-300 group-hover:text-white transition-colors">
-                  Manage Clients
-                </p>
-              </Link>
-              <Link
-                to="/admin/projects"
-                className="p-4 rounded-xl border border-white/10 hover:bg-white/5 hover:border-white/20 transition-colors text-center"
-              >
-                <Folder size={24} className="mx-auto mb-2 text-gray-400 group-hover:text-green-400 transition-colors" />
-                <p className="text-sm font-medium text-gray-300 group-hover:text-white transition-colors">
-                  Manage Projects
-                </p>
-              </Link>
-              <Link
-                to="/admin/leads"
-                className="p-4 rounded-xl border border-white/10 hover:bg-white/5 hover:border-white/20 transition-colors text-center"
-              >
-                <Mail size={24} className="mx-auto mb-2 text-gray-400 group-hover:text-purple-400 transition-colors" />
-                <p className="text-sm font-medium text-gray-300 group-hover:text-white transition-colors">
-                  Manage Leads
-                </p>
-              </Link>
-              <Link
-                to="/admin/audits"
-                className="p-4 rounded-xl border border-white/10 hover:bg-white/5 hover:border-white/20 transition-colors text-center"
-              >
-                <BarChart3 size={24} className="mx-auto mb-2 text-gray-400 group-hover:text-gemini-blue transition-colors" />
-                <p className="text-sm font-medium text-gray-300 group-hover:text-white transition-colors">
-                  Audit Reports
-                </p>
-              </Link>
-            </div>
-          </Card>
-
-          {/* Escalations alert — each one shows its AI-written summary
-              (falls back to the raw flagged message if the summary hasn't
-              landed yet) instead of just a count, so staff can judge
-              urgency without opening anything. */}
-          {stats.pending_escalations > 0 && (
-            <Card padding="md" className="border-l-4 border-blue-500 bg-white/5">
-              <div className="flex items-start gap-3 mb-3">
-                <AlertTriangle size={20} className="text-gemini-purple mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-gemini-pink">Pending Escalations</h4>
-                  <p className="text-sm text-blue-200">
-                    {stats.pending_escalations} escalation(s) waiting for attention.
-                  </p>
-                </div>
-              </div>
-              {escalations.length > 0 && (
-                <div className="space-y-2">
-                  {escalations.slice(0, 5).map((esc) => (
-                    <div
-                      key={esc.id}
-                      className="flex items-start justify-between gap-3 p-3 rounded-lg bg-black/20 border border-white/5 hover:border-white/15 transition-colors cursor-pointer"
-                      onClick={() => openEscalation(esc.id)}
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs uppercase tracking-wide text-gray-500">
-                          {esc.source} {esc.sentiment ? `· ${esc.sentiment}` : ""}
-                        </p>
-                        <p className="text-sm text-gray-200">{esc.ai_summary || esc.summary}</p>
-                        {(esc.contact_email || esc.contact_phone) ? (
-                          <p className="text-xs text-green-400 mt-1">
-                            📞 {[esc.contact_email, esc.contact_phone].filter(Boolean).join(" · ")}
-                          </p>
-                        ) : esc.source === "csr_widget" && (
-                          <p className="text-xs text-orange-400/80 mt-1">No contact info shared yet</p>
-                        )}
-                      </div>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); resolveEscalation(esc.id); }}
-                        disabled={resolvingId === esc.id}
-                        className="shrink-0 text-xs px-3 py-1.5 rounded-lg border border-white/10 text-gray-300 hover:bg-white/10 disabled:opacity-50 transition-colors"
-                      >
-                        {resolvingId === esc.id ? "Resolving…" : "Resolve"}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-          )}
         </Container>
-
-        <Modal
-          isOpen={!!viewingEscalation}
-          onClose={() => setViewingEscalation(null)}
-          title="Escalation"
-          size="lg"
-        >
-          {viewingEscalation && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge variant="warning">{viewingEscalation.sentiment || "flagged"}</Badge>
-                <span className="text-gray-500">
-                  {viewingEscalation.source} · {new Date(viewingEscalation.created_at).toLocaleString()}
-                </span>
-                {viewingEscalation.client_id && (
-                  <Link
-                    to={`/admin/clients?client=${viewingEscalation.client_id}&action=edit`}
-                    className="ml-auto inline-flex items-center gap-1 text-gemini-blue hover:underline"
-                  >
-                    View client <ExternalLink size={12} />
-                  </Link>
-                )}
-                {viewingEscalation.lead_id && (
-                  <Link
-                    to={`/admin/leads?lead=${viewingEscalation.lead_id}&action=edit`}
-                    className="ml-auto inline-flex items-center gap-1 text-gemini-blue hover:underline"
-                  >
-                    View lead <ExternalLink size={12} />
-                  </Link>
-                )}
-                {!viewingEscalation.client_id && !viewingEscalation.lead_id && (
-                  <span className="ml-auto text-gray-500 italic">Anonymous website visitor — no linked record</span>
-                )}
-              </div>
-
-              <div>
-                <p className="text-xs uppercase tracking-wide text-gray-500 mb-1">Reason</p>
-                <p className="text-sm text-gray-200">{viewingEscalation.reason}</p>
-              </div>
-
-              {/* A CSR-widget escalation has no Lead/Client record to call —
-                  this contact info (parsed from the chat transcript itself)
-                  is the only way a human can actually follow up directly,
-                  which is the whole mechanism behind the widget's "a
-                  teammate follows up within 2 minutes" promise. */}
-              {(viewingEscalation.contact_email || viewingEscalation.contact_phone) ? (
-                <div className="rounded-lg border border-green-500/20 bg-green-500/5 p-3">
-                  <p className="text-xs uppercase tracking-wide text-green-400 mb-1">Visitor contact — follow up directly</p>
-                  <p className="text-sm text-gray-200">
-                    {[viewingEscalation.contact_email, viewingEscalation.contact_phone].filter(Boolean).join("  ·  ")}
-                  </p>
-                </div>
-              ) : (
-                viewingEscalation.source === "csr_widget" && (
-                  <div className="rounded-lg border border-orange-500/20 bg-orange-500/5 p-3">
-                    <p className="text-xs uppercase tracking-wide text-orange-400">
-                      No contact info shared yet — only reachable if they're still in the chat window.
-                    </p>
-                  </div>
-                )
-              )}
-
-              <div>
-                <p className="text-xs uppercase tracking-wide text-gray-500 mb-1 flex items-center gap-1">
-                  <Sparkles size={12} className="text-gemini-purple" /> AI summary
-                </p>
-                <p className="text-sm text-gray-200">{viewingEscalation.ai_summary || viewingEscalation.summary}</p>
-              </div>
-
-              {viewingEscalation.transcript && (
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-gray-500 mb-1">Transcript</p>
-                  <pre className="text-sm text-gray-300 whitespace-pre-wrap bg-black/30 rounded-lg p-3 max-h-60 overflow-y-auto font-sans">
-                    {viewingEscalation.transcript}
-                  </pre>
-                </div>
-              )}
-
-              <div>
-                <p className="text-xs uppercase tracking-wide text-gray-500 mb-1">Resolution note (optional)</p>
-                <Textarea
-                  value={resolveNote}
-                  onChange={(e) => setResolveNote(e.target.value)}
-                  placeholder="What did you do about this?"
-                  rows={2}
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="ghost" onClick={() => setViewingEscalation(null)}>
-                  Close
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => resolveEscalation(viewingEscalation.id, resolveNote)}
-                  disabled={resolvingId === viewingEscalation.id}
-                >
-                  {resolvingId === viewingEscalation.id ? "Resolving…" : "Mark resolved"}
-                </Button>
-              </div>
-            </div>
-          )}
-        </Modal>
     </div>
   );
 }

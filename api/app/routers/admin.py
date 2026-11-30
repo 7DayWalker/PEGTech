@@ -49,6 +49,7 @@ def admin_stats(request: Request, db: Session = Depends(get_db), _=Depends(requi
         "total_leads": db.query(models.Lead).count(),
         "active_campaigns": db.query(models.Campaign).filter_by(status="active").count(),
         "pending_escalations": db.query(models.Escalation).filter_by(status="queued").count(),
+        "total_audits": db.query(models.AuditReport).count(),
         "total_users": db.query(models.AdminUser).count() + db.query(models.ClientUser).count(),
     }
 
