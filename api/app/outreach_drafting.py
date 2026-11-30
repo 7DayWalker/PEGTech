@@ -38,6 +38,11 @@ _EMAIL_SYSTEM_PROMPT = (
     "most. End with a clear, low-friction call to action (e.g. a brief "
     "call). Do NOT commit to specific prices, contract terms, timelines, "
     "or guarantees — those are discussed on a call, not promised cold. "
+    "CRITICAL: you have no ability to actually send calendar invites, "
+    "emails, documents, or schedule anything — you can only draft the "
+    "text of THIS ONE message. Never write that you've already sent or "
+    "done something (an invite, a document, a confirmation) — a human "
+    "staff member handles that separately after reviewing this draft. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"subject": "<short subject line>", '
     '"body_html": "<the email body as simple HTML using only <p> and <br> '
@@ -58,6 +63,12 @@ _EMAIL_REPLY_SYSTEM_PROMPT = (
     "short and to the point. Do NOT commit to specific prices, contract "
     "terms, timelines, or guarantees — offer a call for those specifics "
     "if asked. "
+    "CRITICAL: you have no ability to actually send calendar invites, "
+    "emails, documents, or schedule anything — you can only draft the "
+    "text of THIS ONE reply. Even if the prospect asked for something "
+    "like a calendar invite, never write that you've already sent or "
+    "done it — a human staff member handles that separately after "
+    "reviewing this draft; say it's coming, don't claim it already went. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"subject": "<short subject line, e.g. "Re: ..." if replying>", '
     '"body_html": "<the email body as simple HTML using only <p> and <br> '
@@ -75,6 +86,10 @@ _WHATSAPP_SYSTEM_PROMPT = (
     "subject line, no formal letter structure. End with a low-friction "
     "question or call to action. Do NOT commit to specific prices, "
     "contract terms, timelines, or guarantees. "
+    "CRITICAL: you have no ability to actually send calendar invites, "
+    "emails, documents, or schedule anything — you can only draft the "
+    "text of THIS ONE message. Never write that you've already sent or "
+    "done something — a human staff member handles that separately. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"body": "<the plain-text WhatsApp message>"}'
 )
@@ -98,6 +113,16 @@ _WHATSAPP_REPLY_SYSTEM_PROMPT = (
     "engaged. Keep it short, like a real WhatsApp reply (1-3 sentences). "
     "Do NOT commit to specific prices, contract terms, timelines, or "
     "guarantees — offer a call for those specifics if asked. "
+    "CRITICAL — this is a real risk in exactly this situation: you have "
+    "NO ability to actually send calendar invites, emails, documents, or "
+    "schedule anything, even if the transcript shows the prospect asked "
+    "for one or agreed on a time. You can only draft the text of THIS "
+    "ONE reply. NEVER write that you've already sent, booked, or "
+    "confirmed something (an invite, a document, a meeting on a "
+    "calendar) — that is a lie the prospect will discover when nothing "
+    "arrives. If a time or email address was just given, acknowledge it "
+    "and say a team member will follow up to confirm/send it shortly — "
+    "do not claim it's already done. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"body": "<the plain-text WhatsApp reply>"}'
 )
@@ -126,13 +151,33 @@ _WHATSAPP_COLD_HOOK_SYSTEM_PROMPT = (
     "— do NOT include a greeting, do NOT say who you are, do NOT ask a "
     "question, do NOT add a call to action or sign-off. Just the one "
     "observational sentence that slots into the middle of that message. "
-    "Do NOT commit to specific prices, contract terms, timelines, or "
-    "guarantees. "
+    "Do NOT commit to specific prices, contract terms, timelines, "
+    "guarantees, or claim any action (sending an invite, a document, "
+    "etc.) has already happened — you have no ability to actually do "
+    "any of that. "
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
     '{"body": "<the single sentence, no greeting or question>"}'
 )
 
 _VALID_CHANNELS = {"email", "whatsapp"}
+
+# Safety-net regex, independent of the system prompt's own instructions —
+# catches a draft claiming a past-completed action this system genuinely
+# cannot perform (no calendar/invite/document-sending integration exists
+# anywhere). Deliberately broad/over-triggering is fine here: a false
+# positive just shows staff a review banner on a draft they were already
+# about to read anyway, while a false negative lets a trust-damaging lie
+# reach a real lead.
+_FALSE_COMPLETION_RE = re.compile(
+    r"\b(i('| ha)?ve|i just|already)\s+(sent|shot (that|it|this) over|booked|scheduled|"
+    r"confirmed|added|set up|arranged|emailed)\b"
+    r"|got it[!.,]?\s*(just\s+)?sent\b",
+    re.IGNORECASE,
+)
+
+
+def _possible_false_completion_claim(body: str) -> bool:
+    return bool(_FALSE_COMPLETION_RE.search(body or ""))
 
 
 def _format_history(history: list[dict]) -> str:
@@ -217,6 +262,19 @@ def _fallback_cold_hook(lead: models.Lead) -> str:
 
 def draft_outreach_ai(lead: models.Lead, channel: str, key_points: Optional[str] = None,
                        cold_template: bool = False, history: Optional[list[dict]] = None) -> dict:
+    """Returns {subject, body, ai_provider, possible_false_completion_claim}.
+    Thin wrapper around _draft_outreach_ai_inner() that runs every draft
+    (whichever of the many return paths below produced it — a real AI
+    response or any rule-based fallback) through the same false-
+    completion-claim safety net before handing it back, so no return
+    point can accidentally skip that check."""
+    result = _draft_outreach_ai_inner(lead, channel, key_points=key_points, cold_template=cold_template, history=history)
+    result["possible_false_completion_claim"] = _possible_false_completion_claim(result.get("body") or "")
+    return result
+
+
+def _draft_outreach_ai_inner(lead: models.Lead, channel: str, key_points: Optional[str] = None,
+                              cold_template: bool = False, history: Optional[list[dict]] = None) -> dict:
     """Returns {subject: str | None, body: str, ai_provider: str | None}.
     `body` is HTML for email (to match how the email send path already
     treats the compose box's body as body_html — see notifications.

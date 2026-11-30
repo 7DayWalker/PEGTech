@@ -323,6 +323,15 @@ class OutreachDraftOut(BaseModel):
     subject: Optional[str] = None
     body: str
     ai_provider: Optional[str] = None
+    # Heuristic safety-net flag — true when the draft text itself claims
+    # an action was already completed (e.g. "I've sent the invite") that
+    # this system has no actual ability to perform (there's no calendar/
+    # invite-sending integration at all). The system prompt already
+    # instructs against this, but LLMs don't always follow instructions,
+    # and a false "already done" claim reaching a real lead is a trust-
+    # damaging mistake — so this is surfaced as a review warning in the
+    # Message Center rather than relying on the prompt alone.
+    possible_false_completion_claim: bool = False
 
 
 # ---------------------------------------------------------------------------

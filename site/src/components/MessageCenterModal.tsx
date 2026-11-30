@@ -91,6 +91,13 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
   const [showEmoji, setShowEmoji] = useState(false);
   const [attachment, setAttachment] = useState<File | null>(null);
   const [drafting, setDrafting] = useState(false);
+  // True when the last AI draft's own text claimed an action was already
+  // completed (e.g. "I've sent the calendar invite") that this system has
+  // no actual ability to perform — there's no calendar/invite-sending
+  // integration at all. The AI prompt already says not to do this, but
+  // that's not a guarantee, and a false "already done" claim reaching a
+  // real lead is a trust-damaging mistake worth a loud warning over.
+  const [draftFalseCompletionClaim, setDraftFalseCompletionClaim] = useState(false);
   const [waWindow, setWaWindow] = useState<WhatsAppWindow | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyEndRef = useRef<HTMLDivElement>(null);
@@ -140,6 +147,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
       setBody("");
       setAttachment(null);
       setShowEmoji(false);
+      setDraftFalseCompletionClaim(false);
       setTab(hasEmail ? "email" : "whatsapp");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -185,13 +193,19 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
 
   async function handleAiDraft() {
     setDrafting(true);
+    setDraftFalseCompletionClaim(false);
     try {
       const res = await api.post(`/api/admin/leads/${entityId}/draft-outreach`, { channel: tab });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.body) {
         setBody(data.body);
         if (tab === "email" && data.subject) setSubject(data.subject);
-        show("AI draft ready — review before sending.", "success");
+        if (data.possible_false_completion_claim) {
+          setDraftFalseCompletionClaim(true);
+          show("AI draft ready — it claims an action was already done, please check before sending.", "error");
+        } else {
+          show("AI draft ready — review before sending.", "success");
+        }
       } else {
         show(data?.detail || "Couldn't generate a draft.", "error");
       }
@@ -220,6 +234,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         setSubject("");
         setBody("");
         setAttachment(null);
+        setDraftFalseCompletionClaim(false);
         onSent?.();
       } else if (res.ok && data?.status === "skipped_not_configured") {
         show(`${tab === "email" ? "Resend" : "WhatsApp"} isn't configured yet — logged but not delivered.`, "info");
@@ -381,6 +396,12 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
               {drafting ? "Drafting…" : "Draft with AI"}
             </button>
           )}
+          {draftFalseCompletionClaim && (
+            <p className="text-xs flex-shrink-0 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">
+              This draft says an action (like sending an invite or document) was already done — the system can't
+              actually do that, so check it's not a false claim before sending.
+            </p>
+          )}
           {tab === "email" && (
             <Input label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject line" />
           )}
@@ -425,7 +446,10 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
               <Textarea
                 rows={2}
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                onChange={(e) => {
+                  setBody(e.target.value);
+                  setDraftFalseCompletionClaim(false); // staff is editing — re-evaluate once they draft/send again
+                }}
                 placeholder={tab === "email" ? "<p>Hi there...</p>" : attachment ? "Add a caption (optional)..." : "Type a message..."}
               />
             </div>
