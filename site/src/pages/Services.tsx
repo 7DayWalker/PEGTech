@@ -5,6 +5,8 @@ import { Card } from "../components/Card";
 import { Container, SectionHeader } from "../components/Section";
 import { Badge } from "../components/Badge";
 import { GlowBackground } from "../components/GlowBackground";
+import { ServicePhoto } from "../components/ServicePhoto";
+import type { ServiceId } from "../lib/serviceVisuals";
 import {
   ArrowRight,
   Globe,
@@ -28,7 +30,7 @@ import {
   LifeBuoy,
 } from "lucide-react";
 
-const SERVICES = [
+const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string; features: string[]; startingAt: string; popular?: boolean }> = [
   {
     id: "web",
     name: "Web Development",
@@ -154,9 +156,7 @@ export function Services() {
                       Most Requested
                     </Badge>
                   )}
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-gemini-blue/20 via-gemini-purple/20 to-gemini-pink/20 flex items-center justify-center text-gemini-purple mb-6 group-hover:from-gemini-blue/30 group-hover:via-gemini-purple/30 group-hover:to-gemini-pink/30 transition-colors duration-300">
-                    <Icon size={28} />
-                  </div>
+                  <ServicePhoto serviceId={s.id} icon={Icon} className="h-36 md:h-40" />
                   <h3 className="text-xl font-bold text-white mb-3 group-hover:text-gemini-blue transition-colors">
                     {s.name}
                   </h3>
