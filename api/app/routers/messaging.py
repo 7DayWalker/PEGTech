@@ -53,7 +53,8 @@ async def _send_whatsapp_media_common(
         message_log = models.MessageLog(
             channel="whatsapp", lead_id=lead_id, client_id=client_id, to_address=to_address,
             body=caption or f"[{media_type}: {filename}]", trigger="manual", status=status,
-            direction="outbound", error=upload.get("error"), sent_by_id=sent_by_id,
+            direction="outbound", error_code=upload.get("error_code"),
+            error=upload.get("error"), sent_by_id=sent_by_id,
         )
         db.add(message_log)
         db.commit()
@@ -73,7 +74,8 @@ async def _send_whatsapp_media_common(
         body=caption or f"[{media_type}: {filename}]", trigger="manual",
         status=send_result.get("status", "failed"), direction="outbound",
         media_id=asset.id, media_type=media_type,
-        provider_id=send_result.get("provider_id"), error=send_result.get("error"),
+        provider_id=send_result.get("provider_id"),
+        error_code=send_result.get("error_code"), error=send_result.get("error"),
         sent_by_id=sent_by_id,
     )
     db.add(message_log)
@@ -122,6 +124,7 @@ def whatsapp_window_lead(lead_id: int, db: Session = Depends(get_db), staff=Depe
         within_window=is_within_whatsapp_service_window(db, lead_id=lead_id),
         last_inbound_at=last_inbound,
         cold_template_configured=bool(config.WHATSAPP_COLD_TEMPLATE_NAME),
+        whatsapp_opt_in=notifications.has_recorded_whatsapp_opt_in(lead),
     )
 
 
@@ -146,6 +149,30 @@ async def whatsapp_lead_media(lead_id: int, file: UploadFile = File(...), captio
         raise HTTPException(status_code=404, detail="Lead not found.")
     if not lead.phone:
         raise HTTPException(status_code=400, detail="This lead has no phone number on file.")
+    if not is_within_whatsapp_service_window(db, lead_id=lead.id):
+        if not notifications.has_recorded_whatsapp_opt_in(lead):
+            status = "skipped_no_opt_in"
+            error = (
+                "No documented WhatsApp opt-in is recorded for this lead. No media was sent. "
+                "Record explicit consent to messages from PEGTech's Cloud API line first."
+            )
+        else:
+            status = "skipped_outside_window"
+            error = (
+                "This lead has not messaged the Cloud API line within 24 hours. The current "
+                "integration cannot send media attachments outside that service window; ask "
+                "the lead to message the API line or send a supported text template instead."
+            )
+        message_log = models.MessageLog(
+            channel="whatsapp", lead_id=lead.id,
+            to_address=phone_utils.to_e164(lead.phone, lead.country) or "",
+            body=caption or "[WhatsApp media attachment]", trigger="manual",
+            status=status, direction="outbound", error=error, sent_by_id=staff.id,
+        )
+        db.add(message_log)
+        db.commit()
+        db.refresh(message_log)
+        return message_log
     message_log = await _send_whatsapp_media_common(
         db, phone_utils.to_e164(lead.phone, lead.country), file, caption,
         lead_id=lead_id, client_id=None, sent_by_id=staff.id,
@@ -154,7 +181,11 @@ async def whatsapp_lead_media(lead_id: int, file: UploadFile = File(...), captio
     # a media send is just as real a signal of reachability, and shouldn't
     # leave whatsapp_unreachable stale if this happens to be the first
     # attempt that actually resolves the question either way.
-    notifications.mark_whatsapp_reachability(lead, {"status": message_log.status, "error": message_log.error})
+    notifications.mark_whatsapp_reachability(lead, {
+        "status": message_log.status,
+        "error_code": message_log.error_code,
+        "error": message_log.error,
+    })
     db.commit()
     _maybe_advance_new_to_contacted(db, lead, message_log)
     return message_log

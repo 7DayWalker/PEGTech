@@ -35,7 +35,7 @@ const SERVICES = [
     desc: "Custom websites and web applications built for performance, security, and scale. From landing pages to full web platforms.",
     icon: "Globe",
     features: ["Responsive design", "SEO-friendly architecture", "Fast loading speeds", "CMS integration"],
-    startingAt: "$2,500",
+    startingAt: "$1,500",
   },
   {
     id: "app",
@@ -43,7 +43,7 @@ const SERVICES = [
     desc: "iOS and Android apps that engage your customers and streamline your business operations.",
     icon: "Smartphone",
     features: ["Cross-platform", "Push notifications", "Offline mode", "App store deployment"],
-    startingAt: "$5,000",
+    startingAt: "$2,500",
   },
   {
     id: "ai",
@@ -51,7 +51,7 @@ const SERVICES = [
     desc: "AI agents, automation, and machine learning tailored to your business — from customer service to lead scoring.",
     icon: "Cpu",
     features: ["AI chatbots", "Lead scoring", "Call summarization", "Content generation"],
-    startingAt: "$3,000",
+    startingAt: "$2,000",
     popular: true,
   },
   {
@@ -60,7 +60,7 @@ const SERVICES = [
     desc: "SEO, content strategy, and campaign management that drives growth and measurable ROI.",
     icon: "Megaphone",
     features: ["SEO audits", "Content strategy", "Paid campaigns", "Analytics & reporting"],
-    startingAt: "$1,500",
+    startingAt: "$500",
   },
   {
     id: "design",
@@ -68,7 +68,7 @@ const SERVICES = [
     desc: "Visual identity and UI/UX design that resonates with your audience and builds trust.",
     icon: "Palette",
     features: ["Logo design", "Brand guidelines", "UI/UX design", "Design systems"],
-    startingAt: "$1,200",
+    startingAt: "$500",
   },
   {
     id: "consulting",
@@ -76,7 +76,7 @@ const SERVICES = [
     desc: "Technology strategy, architecture review, and fractional CTO support for growing businesses.",
     icon: "Settings",
     features: ["Tech audits", "Architecture review", "CTO support", "Digital strategy"],
-    startingAt: "$200/hr",
+    startingAt: "$100/hr",
   },
 ];
 

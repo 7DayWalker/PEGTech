@@ -24,11 +24,12 @@ type MessageLog = {
   subject?: string | null;
   body: string;
   trigger: string;
-  status: "sent" | "delivered" | "read" | "received" | "failed" | "skipped_not_configured" | "skipped_outside_window";
+  status: "sent" | "delivered" | "read" | "received" | "failed" | "skipped_not_configured" | "skipped_outside_window" | "skipped_no_opt_in";
   direction?: "outbound" | "inbound";
   media_id?: number | null;
   media_type?: string | null;
   reaction_emoji?: string | null;
+  error_code?: number | null;
   error?: string | null;
   created_at: string;
 };
@@ -45,11 +46,9 @@ type Props = {
    * meeting" panel's attendee field (Phase 6). Staff can still type a
    * different address there, e.g. if the prospect asked to use another. */
   entityEmail?: string | null;
-  /** Leads only — set server-side the moment a real WhatsApp send to this
-   * lead came back "Message Undeliverable" (Meta error 131026, the
-   * closest signal the Cloud API gives for "this number isn't on
-   * WhatsApp"). Surfaces a one-click "switch to email" banner here
-   * instead of staff rediscovering the same failure by trying again. */
+  /** Leads only — set server-side for Meta error 131026, meaning this
+   * recipient cannot currently receive WhatsApp messages. Kept distinct
+   * from marketing suppression codes such as 131049. */
   whatsappUnreachable?: boolean;
   /** Called after a message successfully sends — e.g. a lead may have just
    * auto-advanced stage (New -> Contacted), so the caller should refetch. */
@@ -64,6 +63,7 @@ const statusBadge: Record<MessageLog["status"], { variant: "success" | "warning"
   failed: { variant: "warning", label: "Failed" },
   skipped_not_configured: { variant: "default", label: "Not configured" },
   skipped_outside_window: { variant: "warning", label: "Needs template" },
+  skipped_no_opt_in: { variant: "warning", label: "Needs opt-in" },
 };
 
 const statusIcon: Record<MessageLog["status"], React.ElementType | null> = {
@@ -74,12 +74,27 @@ const statusIcon: Record<MessageLog["status"], React.ElementType | null> = {
   failed: AlertTriangle,
   skipped_not_configured: null,
   skipped_outside_window: AlertTriangle,
+  skipped_no_opt_in: AlertTriangle,
 };
+
+function metaErrorHint(code?: number | null): string | null {
+  if (code === 131049) {
+    return "Meta withheld this marketing template. This does not mean the number is invalid. Wait at least 24 hours before any permitted retry; delivery is not guaranteed.";
+  }
+  if (code === 131050) {
+    return "The recipient has opted out of marketing messages from PEGTech. The recorded opt-in was cleared; do not retry marketing messages.";
+  }
+  if (code === 131026) {
+    return "Meta could not deliver to this WhatsApp recipient. Verify the number/account; this is the code used for the unreachable-number flag.";
+  }
+  return null;
+}
 
 type WhatsAppWindow = {
   within_window: boolean;
   last_inbound_at: string | null;
   cold_template_configured: boolean;
+  whatsapp_opt_in: boolean;
 };
 
 // Phase 6 — real Google Calendar invite sending.
@@ -349,6 +364,8 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         show(`${tab === "email" ? "Resend" : "WhatsApp"} isn't configured yet — logged but not delivered.`, "info");
       } else if (res.ok && data?.status === "skipped_outside_window") {
         show(data?.error || "Outside WhatsApp's 24h window and no template is set up — logged but not delivered.", "error");
+      } else if (res.ok && data?.status === "skipped_no_opt_in") {
+        show(data?.error || "No documented WhatsApp opt-in is recorded — nothing was sent.", "error");
       } else if (res.ok) {
         show(data?.error || "Send failed — see history above.", "error");
         // A failed WhatsApp send may have just flipped this lead's
@@ -398,8 +415,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         {hasPhone && tab === "whatsapp" && entityType === "leads" && whatsappUnreachable && (
           <div className="flex items-center justify-between gap-3 flex-shrink-0 mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2">
             <p className="text-xs text-red-300">
-              A WhatsApp send to this lead previously came back "Message undeliverable" — this number may not
-              be on WhatsApp. Retrying won't fix that on its own.
+              Meta returned error 131026: this recipient cannot currently receive the message (for example, the number may not be registered on WhatsApp or the account may need updating). Verify through another channel; retrying alone won't fix it.
             </p>
             {hasEmail && (
               <button
@@ -411,11 +427,18 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
             )}
           </div>
         )}
-        {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && (
+        {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && !waWindow.whatsapp_opt_in && (
           <p className="text-xs flex-shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
-            {waWindow.cold_template_configured
-              ? "This lead hasn't messaged in within 24h — your text below will be sent inside the approved cold-outreach template (with Yes/Not right now buttons) instead of as free text. A tap on either button reopens normal free-text chat here."
-              : "This lead hasn't messaged in within 24h, and no cold-outreach template is set up yet — WhatsApp will reject free text here. Try email instead, or wait for them to message in."}
+            No inbound chat is open and no documented WhatsApp opt-in is recorded. Cold/template sends will be blocked. Record explicit consent and its source in the lead form first; a public number or wa.me check only confirms reachability, not opt-in.
+          </p>
+        )}
+        {hasPhone && tab === "whatsapp" && entityType === "leads" && waWindow && !waWindow.within_window && waWindow.whatsapp_opt_in && (
+          <p className="text-xs flex-shrink-0 mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
+            {attachment
+              ? "The current Cloud API integration cannot send media attachments outside the 24-hour service window. Ask the lead to message the API line first; a text template does not carry this attachment."
+              : waWindow.cold_template_configured
+                ? "No inbound message in the last 24h — with documented opt-in, your text will use the approved marketing template. Meta may still suppress delivery (for example, error 131049)."
+                : "No inbound message in the last 24h, and no approved cold-outreach template is configured. WhatsApp will not send free text outside the service window."}
           </p>
         )}
 
@@ -482,7 +505,17 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
                           </Badge>
                         )}
                       </div>
-                      {m.error && <p className="text-[10px] text-amber-500 mt-1">{m.error}</p>}
+                      {(m.error_code != null || m.error) && (
+                        <div className="mt-1 space-y-0.5">
+                          {m.error_code != null && (
+                            <p className="text-[10px] font-semibold text-amber-300">Meta error {m.error_code}</p>
+                          )}
+                          {m.error && <p className="text-[10px] text-amber-500">{m.error}</p>}
+                          {m.channel === "whatsapp" && metaErrorHint(m.error_code) && (
+                            <p className="text-[10px] text-slate-400">{metaErrorHint(m.error_code)}</p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

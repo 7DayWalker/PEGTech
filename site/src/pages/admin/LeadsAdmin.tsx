@@ -34,6 +34,8 @@ type Lead = {
   city?: string | null;
   country?: string | null;
   whatsapp_opt_in?: boolean;
+  whatsapp_opt_in_source?: string | null;
+  whatsapp_opt_in_at?: string | null;
   email_opt_in?: boolean;
   notes?: string | null;
   converted_client_id?: number | null;
@@ -41,10 +43,8 @@ type Lead = {
   ai_score?: number | null;
   ai_score_reason?: string | null;
   ai_score_provider?: string | null;
-  // Set server-side the moment a real WhatsApp send to this lead comes
-  // back "Message Undeliverable" (Meta error 131026) — see
-  // app/notifications.py. Surfaced here so staff don't keep retrying a
-  // dead number from the list view either.
+  // Set server-side only for Meta error 131026 (recipient unreachable),
+  // never for a marketing suppression like 131049. See app/notifications.py.
   whatsapp_unreachable?: boolean;
   // Research-time signal, set at CSV import — "verified" (a wa.me check
   // or similar actually confirmed it), "claimed" (some other evidence
@@ -94,7 +94,7 @@ function WhatsAppConfidenceTag({ lead }: { lead: Lead }) {
   return (
     <span
       className="inline-flex items-center gap-0.5 text-gray-600"
-      title="No research evidence this lead is reachable on WhatsApp — verify with a wa.me click-to-chat check before cold-outreaching, or try email first"
+      title="No research evidence this lead is reachable on WhatsApp. A wa.me check confirms reachability only; it is not consent. Record explicit opt-in before cold/template sends."
     >
       <HelpCircle size={11} />
     </span>
@@ -124,6 +124,7 @@ const emptyForm = {
   city: "",
   country: "",
   whatsapp_opt_in: false,
+  whatsapp_opt_in_source: "",
   email_opt_in: false,
   notes: "",
 };
@@ -241,6 +242,7 @@ export function LeadsAdmin() {
       city: l.city || "",
       country: l.country || "",
       whatsapp_opt_in: !!l.whatsapp_opt_in,
+      whatsapp_opt_in_source: l.whatsapp_opt_in_source || "",
       email_opt_in: !!l.email_opt_in,
       notes: l.notes || "",
     });
@@ -249,13 +251,17 @@ export function LeadsAdmin() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (form.whatsapp_opt_in && !form.whatsapp_opt_in_source.trim()) {
+      show("Add the source of explicit WhatsApp consent before enabling opt-in.", "error");
+      return;
+    }
     setSaving(true);
     const payload: Record<string, unknown> = {
       ...form,
       value_usd: form.value_usd ? Number(form.value_usd) : 0,
       stage: Number(form.stage),
     };
-    for (const k of ["business_name", "source", "service", "email", "phone", "city", "country", "notes"]) {
+    for (const k of ["business_name", "source", "service", "email", "phone", "city", "country", "notes", "whatsapp_opt_in_source"]) {
       if (payload[k] === "") payload[k] = null;
     }
     try {
@@ -459,9 +465,9 @@ export function LeadsAdmin() {
                                   {l.whatsapp_unreachable && (
                                     <span
                                       className="inline-flex items-center gap-1 text-[10px] text-amber-500"
-                                      title="Last WhatsApp send came back &quot;Message undeliverable&quot; — this number may not be on WhatsApp. Try email instead."
+                                      title="Meta error 131026: recipient cannot currently receive WhatsApp messages. Verify the number/account through another channel."
                                     >
-                                      <AlertTriangle size={11} /> Not on WhatsApp?
+                                      <AlertTriangle size={11} /> WhatsApp undeliverable
                                     </span>
                                   )}
                                 </span>
@@ -574,13 +580,26 @@ export function LeadsAdmin() {
           <div className="flex gap-6">
             <label className="flex items-center gap-2 text-sm text-gray-300">
               <input type="checkbox" checked={form.whatsapp_opt_in} onChange={(e) => update("whatsapp_opt_in", e.target.checked)} />
-              WhatsApp opt-in
+              Opted in to PEGTech Cloud API WhatsApp line
             </label>
             <label className="flex items-center gap-2 text-sm text-gray-300">
               <input type="checkbox" checked={form.email_opt_in} onChange={(e) => update("email_opt_in", e.target.checked)} />
               Email opt-in
             </label>
           </div>
+          {form.whatsapp_opt_in && (
+            <div className="space-y-1">
+              <Input
+                label="WhatsApp consent source / evidence"
+                value={form.whatsapp_opt_in_source}
+                onChange={(e) => update("whatsapp_opt_in_source", e.target.value)}
+                placeholder="e.g. opted in via PEGTech form, or asked to receive API-line follow-up"
+              />
+              <p className="text-xs text-gray-500">
+                Record where they clearly agreed to receive messages from PEGTech's Cloud API line. A public number or wa.me check only confirms reachability.
+              </p>
+            </div>
+          )}
           <Textarea label="Notes" rows={3} value={form.notes} onChange={(e) => update("notes", e.target.value)} />
           <div className="flex justify-end gap-3 pt-2">
             <Button type="button" variant="ghost" onClick={() => setModalOpen(false)}>Cancel</Button>
@@ -679,9 +698,9 @@ function LeadCard({
               {lead.whatsapp_unreachable && (
                 <span
                   className="inline-flex items-center gap-1 text-amber-500 shrink-0"
-                  title="Last WhatsApp send came back &quot;Message undeliverable&quot; — this number may not be on WhatsApp. Try email instead."
+                  title="Meta error 131026: recipient cannot currently receive WhatsApp messages. Verify the number/account through another channel."
                 >
-                  <AlertTriangle size={10} /> Not on WhatsApp?
+                  <AlertTriangle size={10} /> WhatsApp undeliverable
                 </span>
               )}
             </span>

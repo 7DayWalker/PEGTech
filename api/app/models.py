@@ -204,26 +204,26 @@ class Lead(Base):
     # business is reachable on WhatsApp at all" (e.g. a WhatsApp contact
     # button on their Google Business Profile or website, or someone
     # manually confirming the number via a wa.me click-to-chat check)
-    # before a single message is ever sent. Expected values: "verified"
-    # (a wa.me check or equivalent actually confirmed it), "claimed" (a
-    # WhatsApp button/link was found but not personally confirmed), or
-    # "none" (no evidence found — this is the default, since without ad
-    # spend WhatsApp cold outreach needs leads worth the attempt).
+    # before a single message is ever sent. This is reachability only, not
+    # permission to message. Expected values: "verified" (a wa.me check or
+    # equivalent actually confirmed it), "claimed" (a WhatsApp button/link
+    # was found but not personally confirmed), or "none" (no evidence found).
+    # Business-initiated/template sends separately require recorded opt-in.
     whatsapp_confidence: Mapped[str] = mapped_column(String(20), default="none")
     # Free text noting *where* that evidence came from, e.g. "Google
     # Business Profile Message button" or "Confirmed via wa.me link
     # 2026-11-30" — kept distinct from email_source for the same reason
     # the confidence fields are distinct.
     whatsapp_evidence: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Explicit, documented permission to receive WhatsApp messages from
+    # PEGTech. A public number/wa.me check only establishes reachability;
+    # it is not an opt-in. Cold template sends require all three fields.
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Set when a real (non-skipped) WhatsApp send attempt comes back with
-    # Meta's "Message Undeliverable" signal — the closest thing to "this
-    # number isn't reachable on WhatsApp" the Cloud API exposes (there's no
-    # pre-send check for that). Surfaced in the Leads list and Message
-    # Center so staff stop retrying a dead channel, and used to
-    # auto-disable whatsapp_opt_in so automatic stage-change notifications
-    # stop wasting attempts too. Cleared automatically the moment a send to
-    # this lead actually succeeds, in case the cause was transient.
+    whatsapp_opt_in_source: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    whatsapp_opt_in_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Set only for Meta error 131026 (recipient cannot be reached on
+    # WhatsApp), never for marketing suppression such as 131049. Surfaced
+    # in the Leads list and Message Center to avoid retrying a dead channel.
     whatsapp_unreachable: Mapped[bool] = mapped_column(Boolean, default=False)
     whatsapp_unreachable_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -585,7 +585,7 @@ class MessageLog(Base):
     subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)  # email only
     body: Mapped[str] = mapped_column(Text, nullable=False)
     trigger: Mapped[str] = mapped_column(String(40), default="manual")  # manual, stage_change, inbound
-    status: Mapped[str] = mapped_column(String(30), default="sent")  # sent, delivered, read, received, failed, skipped_not_configured
+    status: Mapped[str] = mapped_column(String(30), default="sent")  # sent/delivered/read/received/failed or skipped_*
     direction: Mapped[str] = mapped_column(String(10), default="outbound")  # outbound, inbound
     media_id: Mapped[Optional[int]] = mapped_column(ForeignKey("media_assets.id", ondelete="SET NULL"), nullable=True)
     media_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # image, video, audio, document, sticker
@@ -595,6 +595,9 @@ class MessageLog(Base):
     # we have logged (see routers/webhooks.py::_handle_reaction).
     reaction_emoji: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     provider_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Numeric provider code (e.g. Meta WhatsApp 131049) kept separately
+    # from display text so delivery failures can be classified safely.
+    error_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     sent_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)

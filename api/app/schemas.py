@@ -253,6 +253,7 @@ class LeadBase(BaseModel):
     whatsapp_confidence: Optional[str] = Field("none", max_length=20)
     whatsapp_evidence: Optional[str] = Field(None, max_length=255)
     whatsapp_opt_in: Optional[bool] = False
+    whatsapp_opt_in_source: Optional[str] = Field(None, max_length=255)
     email_opt_in: Optional[bool] = False
     opt_out: Optional[bool] = False
     notes: Optional[str] = None
@@ -283,6 +284,7 @@ class LeadUpdate(BaseModel):
     whatsapp_confidence: Optional[str] = Field(None, max_length=20)
     whatsapp_evidence: Optional[str] = Field(None, max_length=255)
     whatsapp_opt_in: Optional[bool] = None
+    whatsapp_opt_in_source: Optional[str] = Field(None, max_length=255)
     email_opt_in: Optional[bool] = None
     opt_out: Optional[bool] = None
     notes: Optional[str] = None
@@ -301,11 +303,12 @@ class LeadOut(LeadBase):
     ai_score_reason: Optional[str] = None
     ai_score_provider: Optional[str] = None
     ai_scored_at: Optional[datetime] = None
-    # System-managed — set automatically when a real WhatsApp send attempt
-    # comes back "Message Undeliverable"; never settable via LeadCreate/
-    # LeadUpdate. See app/notifications.py.
+    # System-managed — set only for Meta WhatsApp error 131026 (recipient
+    # cannot be reached), never for 131049 marketing suppression. Not
+    # settable via LeadCreate/LeadUpdate. See app/notifications.py.
     whatsapp_unreachable: bool = False
     whatsapp_unreachable_at: Optional[datetime] = None
+    whatsapp_opt_in_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -950,6 +953,7 @@ class WhatsAppWindowOut(BaseModel):
     within_window: bool
     last_inbound_at: Optional[datetime] = None
     cold_template_configured: bool
+    whatsapp_opt_in: bool = False
 
 
 class MessageLogOut(BaseModel):
@@ -967,6 +971,7 @@ class MessageLogOut(BaseModel):
     media_type: Optional[str] = None
     reaction_emoji: Optional[str] = None
     provider_id: Optional[str] = None
+    error_code: Optional[int] = None
     error: Optional[str] = None
     created_at: datetime
 

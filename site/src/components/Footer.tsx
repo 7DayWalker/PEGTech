@@ -23,7 +23,7 @@ export function Footer() {
             </p>
             <div className="mt-6 flex flex-col gap-3 text-sm">
               <a
-                href="https://wa.me/2348012345678"
+                href="https://wa.me/2348160991405"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors w-fit"

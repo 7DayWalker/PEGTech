@@ -134,7 +134,10 @@ def _find_or_create_lead(db: Session, wa_id: str, profile_name: str | None) -> m
         source="WhatsApp (inbound)",
         stage=0,
         score="WARM",
-        whatsapp_opt_in=True,  # they messaged us first — implied consent
+        # An inbound message opens the 24-hour reply window, but it is not
+        # stored as ongoing/cold-message opt-in. Staff can record explicit
+        # follow-up consent separately in the lead record.
+        whatsapp_opt_in=False,
         country="NG",
     )
     db.add(lead)
@@ -345,19 +348,18 @@ def _handle_status_updates(db: Session, value: dict) -> None:
         log.status = new_status
         if new_status == "failed":
             errors = status_event.get("errors") or []
-            if errors:
-                log.error = errors[0].get("title") or errors[0].get("message")
-        # This is where Meta's REAL "Message Undeliverable" verdict shows
-        # up for most sends — the initial POST to /messages usually
-        # returns 200 (accepted for delivery) even for a number that
-        # turns out not to be reachable; Meta only reports the actual
-        # delivery failure later, asynchronously, right here. The
-        # synchronous failure path in notifications.py only catches
-        # sends Meta rejects immediately (bad template params, auth
-        # errors, etc.) — so whatsapp_unreachable has to be updated from
-        # both places to not miss the common case.
+            if errors and isinstance(errors[0], dict):
+                log.error_code, log.error = wa_client.parse_meta_error(errors[0])
+        # Meta delivers many failures asynchronously after the initial POST
+        # has returned a message ID. Persist the numeric code and details so
+        # 131049 (marketing suppression) is never mistaken for 131026 (an
+        # unreachable WhatsApp number).
         if log.lead_id:
             lead = db.get(models.Lead, log.lead_id)
             if lead:
-                notifications.mark_whatsapp_reachability(lead, {"status": new_status, "error": log.error})
+                notifications.mark_whatsapp_reachability(lead, {
+                    "status": new_status,
+                    "error_code": log.error_code,
+                    "error": log.error,
+                })
         db.commit()

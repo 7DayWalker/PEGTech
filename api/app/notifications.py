@@ -101,30 +101,52 @@ def _send_whatsapp_routed(to: str, message: str, is_within_window: bool, contact
     )
 
 
+def has_recorded_whatsapp_opt_in(lead: models.Lead) -> bool:
+    """A cold/template send needs an explicit flag plus recorded evidence
+    and timestamp. A public number, wa.me check, or ordinary inbound message
+    alone is not recorded consent for business-initiated follow-ups.
+    """
+    return bool(
+        lead.whatsapp_opt_in
+        and (lead.whatsapp_opt_in_source or "").strip()
+        and lead.whatsapp_opt_in_at
+    )
+
+
 def mark_whatsapp_reachability(lead: models.Lead, result: dict) -> None:
-    """Keeps Lead.whatsapp_unreachable in sync with the one real signal
-    the Cloud API ever gives for "this number isn't reachable on
-    WhatsApp" — there is no pre-send check, so the only way to learn this
-    is a real (non-skipped) send attempt coming back with Meta's "Message
-    Undeliverable" title (error 131026). Only matches on that specific
-    wording, deliberately — other "failed" causes (billing, rate limits,
-    a paused template) aren't about this one number and shouldn't flip a
-    per-lead flag or silently opt a lead out of future WhatsApp contact.
-    Self-heals: a later send that actually goes through clears it, in
-    case the original cause was transient or staff fixed the number."""
+    """Update recipient state from Meta's numeric error codes, never from
+    ambiguous human-readable titles. 131026 is the undeliverable-number
+    signal; 131049 is a marketing-delivery suppression, not a bad number.
+    131050 means this recipient opted out of marketing and should not be
+    contacted with marketing templates again.
+    """
     status = result.get("status")
+    try:
+        error_code = int(result.get("error_code")) if result.get("error_code") is not None else None
+    except (TypeError, ValueError):
+        error_code = None
+
     if status in ("sent", "delivered", "read"):
         if lead.whatsapp_unreachable:
             lead.whatsapp_unreachable = False
             lead.whatsapp_unreachable_at = None
         return
-    if status == "failed" and "undeliverable" in (result.get("error") or "").lower():
+
+    if status != "failed":
+        return
+
+    if error_code == 131026:
         lead.whatsapp_unreachable = True
         lead.whatsapp_unreachable_at = datetime.utcnow()
-        # Stop automatic stage-change notifications from repeatedly
-        # retrying a dead number — a manual resend from the Message
-        # Center is still always available regardless of this flag.
         lead.whatsapp_opt_in = False
+        lead.whatsapp_opt_in_source = None
+        lead.whatsapp_opt_in_at = None
+    elif error_code == 131050:
+        # Recipient-level marketing opt-out: revoke the recorded permission
+        # but do not mark the phone number unreachable.
+        lead.whatsapp_opt_in = False
+        lead.whatsapp_opt_in_source = None
+        lead.whatsapp_opt_in_at = None
 
 
 def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
@@ -136,16 +158,19 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
     prospecting pitch ("Hi {{1}}, this is PEGTech. {{2}}..."), and
     wrapping a "you've been qualified!" stage update inside that pitch
     would read as a mismatched, doubled-up message. Those callers just
-    get the plain "needs a template, here's why" status instead."""
+    get the plain "needs a template, here's why" status instead. Any
+    out-of-window cold template send also requires a recorded opt-in,
+    consent source, and timestamp; otherwise it is logged as skipped."""
     formatted_phone = phone_utils.to_e164(lead.phone, lead.country)
     if not lead.phone:
         result = {"status": "failed", "error": "Lead has no phone number on file."}
     else:
         within_window = is_within_whatsapp_service_window(db, lead_id=lead.id)
         name = lead.name or lead.business_name or "there"
-        if within_window or allow_cold_template:
-            result = _send_whatsapp_routed(formatted_phone, message, within_window, name)
-        else:
+        if within_window:
+            # A recent inbound message opens the service window for a reply.
+            result = _send_whatsapp_routed(formatted_phone, message, True, name)
+        elif not allow_cold_template:
             result = {
                 "status": "skipped_outside_window",
                 "error": (
@@ -154,6 +179,18 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
                     "— it was still sent by email if they're opted in there."
                 ),
             }
+        elif not has_recorded_whatsapp_opt_in(lead):
+            result = {
+                "status": "skipped_no_opt_in",
+                "error": (
+                    "No documented WhatsApp opt-in is recorded for this lead. No message "
+                    "was sent. Record the lead's explicit permission and its source before "
+                    "sending a cold/template message from PEGTech's Cloud API line. A public "
+                    "number or wa.me reachability check is not an opt-in."
+                ),
+            }
+        else:
+            result = _send_whatsapp_routed(formatted_phone, message, False, name)
     mark_whatsapp_reachability(lead, result)
     return _log(
         # Logged as the actual E.164 value sent (not the raw as-entered
@@ -164,7 +201,7 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
         db, channel="whatsapp", lead_id=lead.id, to_address=formatted_phone or "",
         body=message, trigger=trigger,
         status=result["status"], provider_id=result.get("provider_id"),
-        error=result.get("error"), sent_by_id=sent_by_id,
+        error_code=result.get("error_code"), error=result.get("error"), sent_by_id=sent_by_id,
     )
 
 
@@ -203,7 +240,7 @@ def send_client_whatsapp(db: Session, client: models.Client, message: str,
         db, channel="whatsapp", client_id=client.id, to_address=formatted_phone or "",
         body=message, trigger=trigger,
         status=result["status"], provider_id=result.get("provider_id"),
-        error=result.get("error"), sent_by_id=sent_by_id,
+        error_code=result.get("error_code"), error=result.get("error"), sent_by_id=sent_by_id,
     )
 
 
@@ -226,6 +263,6 @@ def notify_lead_stage_change(db: Session, lead: models.Lead, old_stage: int, new
         body = body_tpl.format(name=name, service=service)
         send_lead_email(db, lead, subject, body, trigger="stage_change")
 
-    if lead.whatsapp_opt_in and lead.phone:
+    if has_recorded_whatsapp_opt_in(lead) and lead.phone:
         text = STAGE_WHATSAPP_TEMPLATES[new_stage].format(name=name, service=service)
         send_lead_whatsapp(db, lead, text, trigger="stage_change", allow_cold_template=False)

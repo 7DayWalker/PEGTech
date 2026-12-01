@@ -347,15 +347,14 @@ def map_row(row: dict[str, str]) -> MappedLead | None:
     whatsapp_confidence = _normalize_whatsapp_confidence(_lookup(normalized, "whatsapp_confidence"))
     whatsapp_evidence = _lookup(normalized, "whatsapp_evidence")
     if phone and whatsapp_confidence == "none":
-        # Not a hard rejection — the row still has real, usable contact
-        # info (it may convert over email or phone) — but flagged clearly
-        # so staff don't cold-outreach it over WhatsApp first and
-        # rediscover the same "is this number even reachable" question
-        # the hard way, one undeliverable send at a time.
+        # Not a hard rejection — the row still has usable contact info —
+        # but flag that reachability is unknown. A wa.me check can verify
+        # reachability only; explicit opt-in is still required before any
+        # business-initiated/template WhatsApp message.
         warnings.append(
-            "No WhatsApp evidence found for this lead (add a 'WhatsApp Confidence' column — "
-            "e.g. confirm with a wa.me click-to-chat check) — it's been added, but try email "
-            "first or verify before a WhatsApp cold-outreach attempt."
+            "No WhatsApp reachability evidence found for this lead (add a 'WhatsApp Confidence' "
+            "column or verify via wa.me). Reachability is not opt-in; record explicit consent "
+            "before sending any cold/template WhatsApp message."
         )
 
     notes, context_warnings = _build_notes(normalized)

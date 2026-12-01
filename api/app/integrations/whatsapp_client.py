@@ -42,6 +42,32 @@ def _graph_url() -> str:
     return f"https://graph.facebook.com/{GRAPH_API_VERSION}/{config.WHATSAPP_PHONE_NUMBER_ID}/messages"
 
 
+def parse_meta_error(error: dict) -> tuple[int | None, str]:
+    """Extract Meta's numeric error code and useful human-readable detail.
+
+    Meta recommends handling errors by ``code`` and ``error_data.details``;
+    the message/title is retained as a fallback and for useful context in
+    the Message Center.
+    """
+    raw_code = error.get("code")
+    try:
+        code = int(raw_code) if raw_code is not None and not isinstance(raw_code, bool) else None
+    except (TypeError, ValueError):
+        code = None
+
+    error_data = error.get("error_data")
+    details = error_data.get("details") if isinstance(error_data, dict) else None
+    message = error.get("message") or error.get("title")
+    details_text = str(details).strip() if details else ""
+    message_text = str(message).strip() if message else ""
+
+    if message_text and details_text and details_text.lower() not in message_text.lower():
+        description = f"{message_text} Details: {details_text}"
+    else:
+        description = message_text or details_text
+    return code, (description[:1200] if description else "Meta returned an unspecified WhatsApp error.")
+
+
 def _not_configured() -> dict:
     return {
         "status": "skipped_not_configured",
@@ -115,6 +141,18 @@ def upload_whatsapp_media(file_bytes: bytes, mime_type: str, filename: str) -> d
 
     if resp.status_code == 200:
         return {"status": "uploaded", "media_id": resp.json().get("id")}
+    try:
+        response_data = resp.json()
+    except ValueError:
+        response_data = {}
+    meta_error = response_data.get("error") if isinstance(response_data, dict) else None
+    if isinstance(meta_error, dict):
+        error_code, description = parse_meta_error(meta_error)
+        return {
+            "status": "failed",
+            "error_code": error_code,
+            "error": f"WhatsApp media upload error {resp.status_code}: {description}",
+        }
     return {"status": "failed", "error": f"WhatsApp media upload error {resp.status_code}: {resp.text[:400]}"}
 
 
@@ -191,6 +229,18 @@ def _post(payload: dict) -> dict:
         msg_id = (data.get("messages") or [{}])[0].get("id")
         return {"status": "sent", "provider_id": msg_id}
 
+    try:
+        response_data = resp.json()
+    except ValueError:
+        response_data = {}
+    meta_error = response_data.get("error") if isinstance(response_data, dict) else None
+    if isinstance(meta_error, dict):
+        error_code, description = parse_meta_error(meta_error)
+        return {
+            "status": "failed",
+            "error_code": error_code,
+            "error": f"WhatsApp API error {resp.status_code}: {description}",
+        }
     return {
         "status": "failed",
         "error": f"WhatsApp API error {resp.status_code}: {resp.text[:400]}",

@@ -367,7 +367,21 @@ async def import_leads(request: Request, background_tasks: BackgroundTasks, file
 @router.post("/leads", response_model=schemas.LeadOut)
 def create_lead(payload: schemas.LeadCreate, request: Request,
                 db: Session = Depends(get_db), _=Depends(require_staff())):
-    lead = models.Lead(**payload.model_dump())
+    fields = payload.model_dump()
+    consent_source = (fields.get("whatsapp_opt_in_source") or "").strip()
+    if fields.get("whatsapp_opt_in"):
+        if not consent_source:
+            raise HTTPException(
+                status_code=400,
+                detail="Record where the lead explicitly agreed to receive WhatsApp messages before enabling opt-in.",
+            )
+        fields["whatsapp_opt_in_source"] = consent_source
+        fields["whatsapp_opt_in_at"] = datetime.utcnow()
+    else:
+        fields["whatsapp_opt_in"] = False
+        fields["whatsapp_opt_in_source"] = None
+        fields["whatsapp_opt_in_at"] = None
+    lead = models.Lead(**fields)
     db.add(lead)
     db.commit()
     db.refresh(lead)
@@ -466,7 +480,34 @@ def update_lead(lead_id: int, payload: schemas.LeadUpdate, request: Request,
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found.")
     old_stage = lead.stage
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("whatsapp_opt_in") is True:
+        source = (updates.get("whatsapp_opt_in_source", lead.whatsapp_opt_in_source) or "").strip()
+        if not source:
+            raise HTTPException(
+                status_code=400,
+                detail="Record where the lead explicitly agreed to receive WhatsApp messages before enabling opt-in.",
+            )
+        previous_source = (lead.whatsapp_opt_in_source or "").strip()
+        if not lead.whatsapp_opt_in or not lead.whatsapp_opt_in_at or source != previous_source:
+            updates["whatsapp_opt_in_at"] = datetime.utcnow()
+        updates["whatsapp_opt_in_source"] = source
+    elif updates.get("whatsapp_opt_in") is False:
+        # Clearing the opt-in also clears its active evidence/timestamp.
+        updates["whatsapp_opt_in_source"] = None
+        updates["whatsapp_opt_in_at"] = None
+    elif "whatsapp_opt_in_source" in updates:
+        source = (updates["whatsapp_opt_in_source"] or "").strip() or None
+        if lead.whatsapp_opt_in and not source:
+            raise HTTPException(
+                status_code=400,
+                detail="An active WhatsApp opt-in needs its consent source recorded.",
+            )
+        updates["whatsapp_opt_in_source"] = source
+        if lead.whatsapp_opt_in and source != (lead.whatsapp_opt_in_source or "").strip():
+            updates["whatsapp_opt_in_at"] = datetime.utcnow()
+
+    for k, v in updates.items():
         setattr(lead, k, v)
     db.commit()
     db.refresh(lead)

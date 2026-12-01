@@ -85,7 +85,7 @@ export function Contact() {
                   <Phone size={24} className="text-gemini-blue mt-0.5 shrink-0" />
                   <div>
                     <h3 className="font-bold text-white">Phone</h3>
-                    <p className="text-gray-400 text-sm">+234 801 234 5678</p>
+                    <p className="text-gray-400 text-sm">+234 816 099 1405</p>
                   </div>
                 </div>
                 <div className="flex items-start gap-4">
@@ -100,7 +100,7 @@ export function Contact() {
                 </div>
                 <div className="flex items-start gap-4">
                   <a
-                    href="https://wa.me/2348012345678"
+                    href="https://wa.me/2348160991405"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center gap-3"
