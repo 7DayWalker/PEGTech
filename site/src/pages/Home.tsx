@@ -9,10 +9,9 @@ import { HeroVideoBackground } from "../components/HeroVideoBackground";
 import { ServicePhoto } from "../components/ServicePhoto";
 import type { ServiceId } from "../lib/serviceVisuals";
 import { BrowserFrame } from "../components/BrowserFrame";
+import { ProjectCard } from "../components/ProjectCard";
+import { HOME_PROJECTS } from "../lib/projects";
 import productScreenshot from "../assets/product-screenshot-dashboard.png";
-import caseEcommerce from "../assets/case-ecommerce.png";
-import caseLogistics from "../assets/case-logistics.png";
-import caseAiLeads from "../assets/case-ai-leads.png";
 import {
   Globe,
   Smartphone,
@@ -34,30 +33,6 @@ const HOME_SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: Re
   { id: "marketing", name: "Digital Marketing", desc: "SEO, content strategy, and campaign management that drives growth.", icon: Megaphone },
   { id: "design", name: "Brand & Design", desc: "Visual identity and UI/UX design that resonates with your audience.", icon: Palette },
   { id: "consulting", name: "Tech Consulting", desc: "Technology strategy, architecture review, and fractional CTO support.", icon: Settings },
-];
-
-const WORK_ITEMS = [
-  {
-    title: "Lagos Retail Chain",
-    category: "E-commerce Website",
-    description: "Full-stack online store with inventory management and WhatsApp ordering.",
-    image: caseEcommerce,
-    result: "40% increase in online sales",
-  },
-  {
-    title: "Abuja Logistics Firm",
-    category: "Fleet Management App",
-    description: "Mobile app for real-time vehicle tracking and driver dispatch.",
-    image: caseLogistics,
-    result: "25% reduction in fuel costs",
-  },
-  {
-    title: "Nigerian Marketing Agency",
-    category: "AI Lead Scoring",
-    description: "AI system that scores and routes inbound leads to sales reps.",
-    image: caseAiLeads,
-    result: "3x faster lead response",
-  },
 ];
 
 const STATS = [
@@ -224,48 +199,28 @@ export function Home() {
           </Container>
         </Section>
 
-        {/* Work / Case Studies Preview */}
+        {/* Selected projects preview */}
         <section className="py-24">
           <Container>
             <SectionHeader>
-              <Badge className="mb-4 inline-block">Proven Results</Badge>
+              <Badge className="mb-4 inline-block">Selected Projects</Badge>
               <h2 className="text-balance">Work we're proud of</h2>
               <p className="mt-4 text-lg text-gray-400">
-                Real projects for real businesses across Nigeria and internationally.
+                A selection of digital experiences and creative work for our clients.
               </p>
             </SectionHeader>
 
-            <div className="mt-16 grid md:grid-cols-3 gap-6">
-              {WORK_ITEMS.map((work, i) => (
-                <Card key={work.title} hover padding="none" className="reveal-up overflow-hidden" style={{ animationDelay: `${0.3 + i * 0.1}s` }}>
-                  <div className="h-48 bg-dark-700 overflow-hidden">
-                    <img
-                      src={work.image}
-                      alt={work.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                  </div>
-                  <div className="p-6">
-                    <Badge variant="accent" className="mb-3 inline-block">{work.category}</Badge>
-                    <h3 className="text-xl font-bold text-white mb-2">{work.title}</h3>
-                    <p className="text-sm text-gray-400 mb-6">{work.description}</p>
-                    <div className="flex items-center justify-between">
-                      <span className="text-gemini-blue font-semibold text-sm">{work.result}</span>
-                      <Link
-                        to="/work"
-                        className="text-sm font-medium text-gray-400 hover:text-white transition-colors"
-                      >
-                        View case study <ArrowRight size={16} />
-                      </Link>
-                    </div>
-                  </div>
-                </Card>
+            <div className="mt-16 grid gap-6 md:grid-cols-2 xl:grid-cols-3">
+              {HOME_PROJECTS.map((project, index) => (
+                <div key={project.id} className="reveal-up" style={{ animationDelay: `${0.3 + index * 0.1}s` }}>
+                  <ProjectCard project={project} />
+                </div>
               ))}
             </div>
 
             <div className="mt-12 text-center">
               <Link to="/work" className="btn-outline">
-                See All Projects
+                Browse all projects <ArrowRight size={16} />
               </Link>
             </div>
           </Container>
