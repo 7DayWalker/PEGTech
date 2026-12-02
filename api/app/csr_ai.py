@@ -31,6 +31,7 @@ import logging
 
 from app import services
 from app.ai_client import ai_complete_json
+from app.portfolio import PORTFOLIO_CONTEXT, PORTFOLIO_PROJECTS
 
 logger = logging.getLogger("pegtech.csr_ai")
 
@@ -49,10 +50,14 @@ _SYSTEM_PROMPT = (
     "website — pegtech.co. PEGTech is a digital agency building web apps, "
     "mobile apps, AI solutions (including this chat widget, AI lead "
     "scoring, and AI-drafted outreach for clients), and digital marketing "
-    "for businesses, with a particular focus on home-services contractors "
-    "(roofing, restoration, etc.) in Nigeria and internationally. The "
-    "site also has a free 'Revenue-Leak Audit' calculator at /audit, a "
-    "careers page at /careers, and a 'Book a Call' flow at /book.\n\n"
+    "for businesses worldwide, with particular experience serving "
+    "home-services contractors (roofing, restoration, etc.). The site has "
+    "a public project portfolio at /work, a free 'Revenue-Leak Audit' "
+    "calculator at /audit, a careers page at /careers, and a 'Book a Call' "
+    "flow at /book.\n\n"
+    "Verified portfolio facts (do not add clients, features, or project "
+    "statuses beyond these):\n"
+    f"{PORTFOLIO_CONTEXT}\n\n"
     "You are talking to an anonymous website visitor, not a logged-in "
     "client, inside an embedded chat widget. Hard rules, no exceptions:\n"
     "- NEVER state a specific price, dollar figure, or quote. If asked "
@@ -65,9 +70,21 @@ _SYSTEM_PROMPT = (
     "booking_request, so just confirm you're pulling that up for them "
     '(e.g. "Sure — I\'ve opened a quick booking form below, pick a time '
     'that works.").\n'
-    "- When you do mention /audit, /careers, or /book, write them as the "
-    "bare path (e.g. '/audit') — the chat UI auto-links them, so never "
-    "wrap them in markdown or explain you can't hyperlink them.\n"
+    "- Read the conversation history to resolve clarifications and short "
+    "follow-ups; answer the latest question in context instead of restarting "
+    "with a generic greeting.\n"
+    "- The public project portfolio is at /work. If visitors ask about "
+    "projects, past work, portfolio examples, or 'jobs we've done', answer "
+    "about project work and point them to /work — do not confuse this with "
+    "employment. A question like 'what jobs have you done?' means past work; "
+    "only use /careers for explicit questions about openings or hiring, "
+    "applying, or joining the team. Never claim there is no public work "
+    "portfolio. The "
+    "only project status explicitly marked in progress is Papillo Foods' "
+    "online store; do not infer that other entries are ongoing.\n"
+    "- When you mention /audit, /work, /careers, or /book, write the bare "
+    "path (e.g. '/work') — the chat UI auto-links it, so never wrap it in "
+    "markdown or explain you can't hyperlink it.\n"
     "- NEVER promise a specific delivery date/timeline, make a contractual "
     "commitment, or state a legal/compliance guarantee.\n"
     "- NEVER invent facts about PEGTech (team size, specific past clients, "
@@ -116,6 +133,15 @@ def _build_prompt(message: str, history: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _has_portfolio_anchor(response: str) -> bool:
+    lower = response.casefold()
+    return (
+        "/work" in lower
+        or "portfolio" in lower
+        or any(project["name"].casefold() in lower for project in PORTFOLIO_PROJECTS)
+    )
+
+
 def csr_response_ai(message: str, history: list[dict]) -> dict:
     """Returns {intent, response, escalate} — same shape as
     services.csr_response() so routers/chat.py needs no changes beyond
@@ -138,6 +164,15 @@ def csr_response_ai(message: str, history: list[dict]) -> dict:
         escalate = bool(result.get("escalate", False))
     except (KeyError, TypeError, ValueError) as e:
         logger.warning("csr_response_ai: AI response missing/invalid fields (%s), using rule-based fallback", e)
+        return fallback
+
+    # For an identified portfolio question, don't allow a model to route the
+    # visitor to careers or restart with an ungrounded greeting. The curated
+    # fallback is backed by the same verified portfolio facts as the prompt.
+    if "/work" in fallback["response"].casefold() and (
+        intent == "career_inquiry" or not _has_portfolio_anchor(response_text)
+    ):
+        logger.info("csr_response_ai: replacing ungrounded/misrouted portfolio answer with verified fallback")
         return fallback
 
     return {"intent": intent, "response": response_text, "escalate": escalate}
