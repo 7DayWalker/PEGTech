@@ -485,15 +485,37 @@ html[data-theme="light"] .prose-invert a {
   color: #0b4fd8 !important;
 }
 
-/* Keep atmospheric backgrounds subtle enough that body copy stays readable. */
+/* Preserve PEGTech's blue-to-red atmosphere in light mode without reducing text contrast. */
+html[data-theme="light"] .home-hero {
+  background-color: #f6f8fc;
+  background-image:
+    linear-gradient(to right, rgba(48, 69, 100, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(48, 69, 100, 0.035) 1px, transparent 1px),
+    radial-gradient(ellipse 46% 48% at 0% 10%, rgba(46, 140, 255, 0.2) 0%, transparent 82%),
+    radial-gradient(ellipse 43% 48% at 100% 10%, rgba(224, 14, 14, 0.15) 0%, transparent 82%),
+    linear-gradient(180deg, #f7faff 0%, #f5f7fb 66%, #f6f8fc 100%);
+  background-size: 112px 112px, 112px 112px, auto, auto, auto;
+  background-position: center top;
+}
+
+/* Keep the moving network video exclusive to dark mode; light mode retains
+   the gradient wash and floating color glows without the particles. */
 html[data-theme="light"] video[poster="/videos/hero-bg-poster.jpg"] {
-  opacity: 0.035 !important;
-  mix-blend-mode: multiply;
+  display: none !important;
 }
 
 html[data-theme="light"] .glow-orb {
-  opacity: 0.025 !important;
-  filter: blur(112px);
+  opacity: 0.07 !important;
+  filter: blur(112px) saturate(1.2);
+}
+
+html[data-theme="light"] .home-hero .glow-orb {
+  opacity: 0.15 !important;
+  filter: blur(108px) saturate(1.25);
+}
+
+html[data-theme="light"] .home-hero .glow-orb:nth-child(3) {
+  opacity: 0.055 !important;
 }
 
 /* Light scrollbar, selection and native control surfaces. */

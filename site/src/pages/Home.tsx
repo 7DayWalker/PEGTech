@@ -73,7 +73,7 @@ export function Home() {
   return (
     <div className="relative overflow-hidden">
         {/* Hero */}
-        <section className="relative pt-16 pb-24 lg:pt-20 lg:pb-32 overflow-hidden">
+        <section className="home-hero relative pt-16 pb-24 lg:pt-20 lg:pb-32 overflow-hidden">
           <HeroVideoBackground />
           <GlowBackground variant="hero" />
           <Container className="relative">
