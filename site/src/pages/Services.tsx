@@ -130,7 +130,7 @@ export function Services() {
             </h1>
             <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
               Web, mobile, AI, marketing, design, and consulting — built for businesses
-              in Nigeria and worldwide. Pick a service below or book a call and we'll
+              worldwide. Pick a service below or book a call and we'll
               recommend the right mix for your goals.
             </p>
           </SectionHeader>

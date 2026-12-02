@@ -11,7 +11,7 @@ import { useState } from "react";
 const FAQS = [
   {
     q: "What services does PEGTech offer?",
-    a: "We build web applications, mobile apps, AI solutions, digital marketing campaigns, brand identities, and provide tech consulting for businesses in Nigeria and worldwide.",
+    a: "We build web applications, mobile apps, AI solutions, digital marketing campaigns, brand identities, and provide tech consulting for businesses worldwide.",
   },
   {
     q: "How long does a typical project take?",
@@ -27,7 +27,7 @@ const FAQS = [
   },
   {
     q: "Do you work with international clients?",
-    a: "Absolutely. While we're Nigeria-based, we serve clients in the UK, US, Canada, Australia, and EU. Communication is via email, WhatsApp, and video calls.",
+    a: "Absolutely. We serve clients in the UK, US, Canada, Australia, and EU. Communication is via email, WhatsApp, and video calls.",
   },
   {
     q: "Is your WhatsApp integration Meta-verified?",

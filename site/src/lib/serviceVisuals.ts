@@ -38,6 +38,6 @@ export const SERVICE_VISUALS: Record<ServiceId, ServiceVisual> = {
   },
   consulting: {
     src: techConsulting,
-    alt: "A Lagos team discussing strategy around a meeting table.",
+    alt: "A team discussing strategy around a meeting table.",
   },
 };

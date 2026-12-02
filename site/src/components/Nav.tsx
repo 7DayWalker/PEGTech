@@ -4,12 +4,15 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Menu, X, LayoutDashboard, LogOut, Sparkles } from "lucide-react";
 import logoMark from "../assets/brand/pegtech-icon-mark.png";
 import { useAuth } from "../lib/AuthContext";
+import { ThemeToggle } from "./ThemeToggle";
+import { useTheme } from "../lib/ThemeContext";
 
 export function Nav() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+  const { isThemeLocked } = useTheme();
   const isAuthPage = location.pathname.startsWith("/signin") || location.pathname === "/signup";
 
   function handleSignOut() {
@@ -61,6 +64,7 @@ export function Nav() {
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
+            {!isThemeLocked && <ThemeToggle className="theme-toggle--desktop" />}
             {!isAuthPage && user && (
               <div className="hidden md:flex items-center gap-3">
                 {user.typ === "staff" && (
@@ -92,7 +96,9 @@ export function Nav() {
             <button
               onClick={() => setOpen(!open)}
               className="md:hidden text-slate-300"
-              aria-label="Open menu"
+              aria-label={open ? "Close menu" : "Open menu"}
+              aria-expanded={open}
+              aria-controls="mobile-navigation-menu"
             >
               {open ? <X size={22} /> : <Menu size={22} />}
             </button>
@@ -100,7 +106,7 @@ export function Nav() {
         </div>
 
         {open && (
-          <div className="md:hidden border-t border-white/10 p-4 space-y-1">
+          <div id="mobile-navigation-menu" className="md:hidden border-t border-white/10 p-4 space-y-1">
             {links.map((l) => (
               <Link
                 key={l.to}
@@ -111,6 +117,7 @@ export function Nav() {
                 {l.label}
               </Link>
             ))}
+            {!isThemeLocked && <ThemeToggle showLabel className="theme-toggle--menu" />}
             <Link
               to="/audit"
               className="flex items-center gap-1.5 px-4 py-2.5 hover:bg-white/5 rounded-xl transition-colors font-semibold"

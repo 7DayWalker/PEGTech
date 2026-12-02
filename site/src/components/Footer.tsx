@@ -14,12 +14,12 @@ export function Footer() {
               <img src={logoMark} alt="PEGTech" className="h-9 w-9 object-contain" />
               <span>PEG<span className="text-gradient">Tech</span></span>
             </div>
-            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 mb-6 ml-11">
+            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 mb-6 ml-1.5">
               A Paul Edison Group Company
             </p>
             <p className="text-slate-400 text-sm leading-relaxed max-w-xs">
               Web applications, AI solutions, and digital services for modern
-              businesses. Nigeria-based, WhatsApp-first, built for growth.
+              businesses worldwide. WhatsApp-first, built for growth.
             </p>
             <div className="mt-6 flex flex-col gap-3 text-sm">
               <a

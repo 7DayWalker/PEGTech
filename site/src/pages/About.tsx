@@ -11,12 +11,12 @@ const TESTIMONIALS = [
   {
     quote: "PEGTech rebuilt our ordering flow around WhatsApp and our online sales jumped almost overnight. They actually understood how our customers shop.",
     name: "Adaeze Nwosu",
-    role: "Founder, Lagos Retail Chain",
+    role: "Founder, Retail Group",
   },
   {
     quote: "The AI lead scoring alone paid for the whole engagement. Our sales team finally knows who to call first.",
     name: "James Okonkwo",
-    role: "Growth Lead, Nigerian Marketing Agency",
+    role: "Growth Lead, Marketing Agency",
   },
   {
     quote: "Responsive, senior, and genuinely invested in our roadmap — exactly what we needed as a remote-first team in the UK.",
@@ -30,8 +30,8 @@ export function About() {
 
   const values = [
     {
-      title: "Nigeria-based",
-      desc: "Rooted in Nigeria, serving businesses across the country and worldwide.",
+      title: "Worldwide delivery",
+      desc: "Supporting growth-minded businesses wherever they operate.",
       icon: Globe,
     },
     {
@@ -62,9 +62,9 @@ export function About() {
               <span className="text-gradient">Who We Are</span>
             </h1>
             <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
-              PEGTech is a digital agency that helps businesses in Nigeria and around
-              the world build web applications, mobile apps, AI solutions, and digital
-              marketing campaigns that drive real growth.
+              PEGTech is a digital agency helping businesses worldwide build web
+              applications, mobile apps, AI solutions, and digital marketing campaigns
+              that drive real growth.
             </p>
           </section>
 
@@ -74,13 +74,12 @@ export function About() {
               <div className="grid md:grid-cols-2 gap-12 items-center">
                 <div>
                   <h2 className="text-3xl font-bold text-white mb-6">
-                    Helping local businesses compete globally
+                    Helping businesses compete globally
                   </h2>
                   <p className="text-gray-400 mb-6 leading-relaxed">
                     We believe that great digital products shouldn't be reserved for big
-                    corporations with massive budgets. Whether you're a retail shop in
-                    Lagos, a consultancy in London, or a startup in Nairobi — we build
-                    tools that help you grow.
+                    corporations with massive budgets. Whether you're growing a retail
+                    business, consultancy, or startup, we build tools that help you grow.
                   </p>
                   <p className="text-gray-400 mb-8 leading-relaxed">
                     Our team combines technical expertise with business strategy to
@@ -100,8 +99,7 @@ export function About() {
                   </div>
                   <p className="text-gray-400 leading-relaxed">
                     To be the digital partner of choice for growth-minded businesses
-                    in emerging markets — delivering world-class technology at accessible
-                    prices.
+                    worldwide — delivering world-class technology at accessible prices.
                   </p>
                 </Card>
               </div>

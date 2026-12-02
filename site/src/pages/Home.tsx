@@ -79,7 +79,7 @@ export function Home() {
           <Container className="relative">
             <SectionHeader>
               <Badge variant="default" className="mb-6 inline-block reveal-up uppercase tracking-widest" style={{ animationDelay: "0.1s" }}>
-                Nigeria-based • WhatsApp-first • Meta-verified
+                Serving clients worldwide • WhatsApp‑first • Meta-verified
               </Badge>
               <h1 className="text-balance reveal-up" style={{ animationDelay: "0.2s" }}>
                 <span className="text-gradient">Build smarter.</span>
@@ -88,7 +88,7 @@ export function Home() {
               </h1>
               <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
                 Web applications, mobile apps, AI solutions, and digital marketing — built
-                for businesses in Nigeria and around the world. From first line of code to
+                for businesses worldwide. From first line of code to
                 first paying customer.
               </p>
             </SectionHeader>

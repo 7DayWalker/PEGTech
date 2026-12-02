@@ -1,37 +1,29 @@
-/** Dark mode toggle. */
-import { useEffect, useState } from "react";
+/** Accessible light/dark mode toggle, shared by the navigation and sign-in screen. */
 import { Moon, Sun } from "lucide-react";
+import { useTheme } from "../lib/ThemeContext";
 
-export function ThemeToggle() {
-  const [dark, setDark] = useState(true);
+type ThemeToggleProps = {
+  /** Render the current action as a text-labelled menu row instead of an icon-only control. */
+  showLabel?: boolean;
+  className?: string;
+};
 
-  useEffect(() => {
-    const saved = localStorage.getItem("pegtech-theme");
-    const isDark = saved === null || saved === "dark";
-    setDark(isDark);
-    if (isDark) {
-      document.documentElement.classList.add("dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-    }
-  }, []);
+export function ThemeToggle({ showLabel = false, className = "" }: ThemeToggleProps) {
+  const { theme, toggleTheme } = useTheme();
+  const nextTheme = theme === "dark" ? "light" : "dark";
+  const Icon = nextTheme === "light" ? Sun : Moon;
 
   return (
     <button
-      onClick={() => {
-        const next = !dark;
-        setDark(next);
-        localStorage.setItem("pegtech-theme", next ? "dark" : "light");
-        if (next) {
-          document.documentElement.classList.add("dark");
-        } else {
-          document.documentElement.classList.remove("dark");
-        }
-      }}
-      className="rounded-lg p-2 text-gray-400 hover:text-accent hover:bg-dark-700 transition-colors"
-      aria-label="Toggle theme"
+      type="button"
+      onClick={toggleTheme}
+      className={`theme-toggle ${showLabel ? "theme-toggle--label" : ""} ${className}`.trim()}
+      aria-label={`Switch to ${nextTheme} mode`}
+      aria-pressed={theme === "light"}
+      title={`Switch to ${nextTheme} mode`}
     >
-      {dark ? <Sun size={18} className="text-accent" /> : <Moon size={18} />}
+      <Icon size={18} aria-hidden="true" />
+      {showLabel && <span>{nextTheme === "light" ? "Light mode" : "Dark mode"}</span>}
     </button>
   );
 }

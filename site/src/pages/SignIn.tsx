@@ -8,6 +8,7 @@ import { useToast } from "../lib/Toast";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { GlowBackground } from "../components/GlowBackground";
+import { ThemeToggle } from "../components/ThemeToggle";
 import { Mail, Lock, LogIn } from "lucide-react";
 
 export function SignIn() {
@@ -61,6 +62,7 @@ export function SignIn() {
 
   return (
     <div className="relative overflow-hidden min-h-screen flex items-center justify-center bg-dark-900 px-4">
+      <ThemeToggle showLabel className="theme-toggle--signin" />
       <GlowBackground />
       <Card padding="none" className="relative w-full max-w-md shadow-2xl shadow-accent/10 glass-card border-white/15">
         <div className="p-8">

@@ -22,35 +22,38 @@ import { LeadsAdmin } from "./pages/admin/LeadsAdmin";
 import { AuditReportsAdmin } from "./pages/admin/AuditReportsAdmin";
 import { EscalationsAdmin } from "./pages/admin/EscalationsAdmin";
 import { NotFound } from "./pages/NotFound";
+import { ThemeProvider } from "./lib/ThemeContext";
 
 function App() {
   return (
     <Router>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route path="/" element={<Home />} />
-          <Route path="/services" element={<Services />} />
-          <Route path="/work" element={<Work />} />
-          <Route path="/about" element={<About />} />
-          <Route path="/contact" element={<Contact />} />
-          <Route path="/faq" element={<FAQ />} />
-          <Route path="/privacy" element={<Privacy />} />
-          <Route path="/terms" element={<Terms />} />
-          <Route path="/data-deletion" element={<DataDeletion />} />
-          <Route path="/blog" element={<Blog />} />
-          <Route path="/book" element={<Book />} />
-          <Route path="/audit" element={<Audit />} />
-          <Route path="/careers" element={<Careers />} />
-          <Route path="/signin" element={<SignIn />} />
-          <Route path="/admin" element={<AdminPortal />} />
-          <Route path="/admin/clients" element={<ClientsAdmin />} />
-          <Route path="/admin/projects" element={<ProjectsAdmin />} />
-          <Route path="/admin/leads" element={<LeadsAdmin />} />
-          <Route path="/admin/audits" element={<AuditReportsAdmin />} />
-          <Route path="/admin/escalations" element={<EscalationsAdmin />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-      </Routes>
+      <ThemeProvider>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<Home />} />
+            <Route path="/services" element={<Services />} />
+            <Route path="/work" element={<Work />} />
+            <Route path="/about" element={<About />} />
+            <Route path="/contact" element={<Contact />} />
+            <Route path="/faq" element={<FAQ />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/data-deletion" element={<DataDeletion />} />
+            <Route path="/blog" element={<Blog />} />
+            <Route path="/book" element={<Book />} />
+            <Route path="/audit" element={<Audit />} />
+            <Route path="/careers" element={<Careers />} />
+            <Route path="/signin" element={<SignIn />} />
+            <Route path="/admin" element={<AdminPortal />} />
+            <Route path="/admin/clients" element={<ClientsAdmin />} />
+            <Route path="/admin/projects" element={<ProjectsAdmin />} />
+            <Route path="/admin/leads" element={<LeadsAdmin />} />
+            <Route path="/admin/audits" element={<AuditReportsAdmin />} />
+            <Route path="/admin/escalations" element={<EscalationsAdmin />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </ThemeProvider>
     </Router>
   );
 }

@@ -1,7 +1,23 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (() => {
+        const isAdmin = window.location.pathname === "/admin" || window.location.pathname.startsWith("/admin/");
+        let theme = "dark";
+        try {
+          if (!isAdmin && window.localStorage.getItem("pegtech-theme") === "light") {
+            theme = "light";
+          }
+        } catch {
+          // Dark is the safe default when browser storage is unavailable.
+        }
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="PEGTech — Web apps, AI, and tech services for modern businesses." />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
