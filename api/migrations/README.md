@@ -9,8 +9,9 @@ Revision `7ca5f4cddb99` adds the first-party conversion-event table. Events are 
 The first revision (`4f3b08cfc37a`) is a frozen baseline of the schema represented by the application before Alembic was adopted. The preflight runner behaves as follows:
 
 - **Fresh database:** applies the baseline migration to create tables.
-- **Existing unversioned database:** compares table/column names with `baseline_schema.json`. If they match, it stamps the baseline without changing application data, then applies any newer revisions.
-- **Schema drift:** stops before stamping or changing the database and lists missing tables/columns. Back up the database, prepare and review a specific migration, then retry. Do not work around this by stamping blindly.
+- **Existing unversioned database:** checks for every baseline table/column in `baseline_schema.json`, then stamps the baseline without changing application data and applies newer revisions.
+- **Observed legacy extras:** the Railway database also has the historical tables `preview_sites`, `sends`, and `users`, plus extra columns on `campaigns`, `leads`, `niches`, and `templates`. Adoption tolerates only those exact names when extra columns are nullable, have no default, and are not generated/identity columns. These objects are not altered or dropped; other unexpected tables/columns still block adoption.
+- **Schema drift:** missing baseline tables/columns or any unapproved differences stop startup before stamping or changing the database. Back up the database, prepare and review a specific migration, then retry. Do not work around this by stamping blindly.
 - **Already versioned database:** applies pending revisions normally.
 
 Before the first production rollout, take a database backup and run this migration command against a production clone/snapshot. This repository review did not connect to or inspect the live database.
