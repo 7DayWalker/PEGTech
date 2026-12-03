@@ -5,48 +5,30 @@ import { Card } from "../components/Card";
 import { Section, Container, SectionHeader } from "../components/Section";
 import { Badge } from "../components/Badge";
 import { GlowBackground } from "../components/GlowBackground";
-import { ArrowRight, Users, ShieldCheck, Clock, Globe, Star } from "lucide-react";
-
-const TESTIMONIALS = [
-  {
-    quote: "PEGTech rebuilt our ordering flow around WhatsApp and our online sales jumped almost overnight. They actually understood how our customers shop.",
-    name: "Adaeze Nwosu",
-    role: "Founder, Retail Group",
-  },
-  {
-    quote: "The AI lead scoring alone paid for the whole engagement. Our sales team finally knows who to call first.",
-    name: "James Okonkwo",
-    role: "Growth Lead, Marketing Agency",
-  },
-  {
-    quote: "Responsive, senior, and genuinely invested in our roadmap — exactly what we needed as a remote-first team in the UK.",
-    name: "Sarah Whitfield",
-    role: "Operations Director, UK Consultancy",
-  },
-];
+import { ArrowRight, Users, ShieldCheck, Clock, Globe } from "lucide-react";
 
 export function About() {
   useTitle("About — PEGTech");
 
   const values = [
     {
-      title: "Worldwide delivery",
-      desc: "Supporting growth-minded businesses wherever they operate.",
+      title: "Remote collaboration",
+      desc: "Projects can be scoped for teams across time zones, with working arrangements agreed up front.",
       icon: Globe,
     },
     {
-      title: "WhatsApp-first",
-      desc: "Meta-verified WhatsApp integration — reach customers where they already are.",
+      title: "WhatsApp workflows",
+      desc: "We can plan WhatsApp-based customer flows around your provider setup and approved use case.",
       icon: Clock,
     },
     {
-      title: "AI-first delivery",
-      desc: "Every project leverages AI for faster delivery and better outcomes.",
+      title: "Practical AI",
+      desc: "We consider automation and AI when they fit the problem, data, and operating needs.",
       icon: ShieldCheck,
     },
     {
-      title: "Compliant & secure",
-      desc: "CAN-SPAM compliant, data privacy, and full unsubscribe handling built-in.",
+      title: "Security-minded planning",
+      desc: "We discuss data handling, access, and applicable privacy requirements during project planning.",
       icon: ShieldCheck,
     },
   ];
@@ -62,9 +44,9 @@ export function About() {
               <span className="text-gradient">Who We Are</span>
             </h1>
             <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
-              PEGTech is a digital agency helping businesses worldwide build web
+              PEGTech is a digital agency helping businesses build web
               applications, mobile apps, AI solutions, and digital marketing campaigns
-              that drive real growth.
+              scoped around each business's goals.
             </p>
           </section>
 
@@ -74,7 +56,7 @@ export function About() {
               <div className="grid md:grid-cols-2 gap-12 items-center">
                 <div>
                   <h2 className="text-3xl font-bold text-white mb-6">
-                    Helping businesses compete globally
+                    Helping businesses build for their markets
                   </h2>
                   <p className="text-gray-400 mb-6 leading-relaxed">
                     We believe that great digital products shouldn't be reserved for big
@@ -82,8 +64,8 @@ export function About() {
                     business, consultancy, or startup, we build tools that help you grow.
                   </p>
                   <p className="text-gray-400 mb-8 leading-relaxed">
-                    Our team combines technical expertise with business strategy to
-                    deliver projects that don't just look good — they perform.
+                    We aim to align technical decisions and design choices with the
+                    business goals agreed for each project.
                   </p>
                   <Link
                     to="/contact"
@@ -98,8 +80,8 @@ export function About() {
                     <h3 className="text-xl font-bold text-white">Our Mission</h3>
                   </div>
                   <p className="text-gray-400 leading-relaxed">
-                    To be the digital partner of choice for growth-minded businesses
-                    worldwide — delivering world-class technology at accessible prices.
+                    To partner with growth-minded businesses and build practical
+                    digital solutions for their needs.
                   </p>
                 </Card>
               </div>
@@ -128,38 +110,6 @@ export function About() {
             </Container>
           </Section>
 
-          {/* Testimonials */}
-          <section className="py-24">
-            <SectionHeader>
-              <Badge variant="accent" className="mb-4 inline-block">What Clients Say</Badge>
-              <h2 className="text-balance">Trusted by growing businesses</h2>
-            </SectionHeader>
-
-            <div className="grid md:grid-cols-3 gap-6">
-              {TESTIMONIALS.map((t, i) => (
-                <Card
-                  key={t.name}
-                  padding="lg"
-                  className="reveal-up"
-                  style={{ animationDelay: `${0.1 + i * 0.1}s` }}
-                >
-                  <div className="flex gap-1 mb-4 text-gemini-blue">
-                    {Array.from({ length: 5 }).map((_, idx) => (
-                      <Star key={idx} size={16} fill="currentColor" />
-                    ))}
-                  </div>
-                  <p className="text-gray-300 text-sm leading-relaxed mb-6">
-                    &ldquo;{t.quote}&rdquo;
-                  </p>
-                  <div className="border-t border-white/10 pt-4">
-                    <p className="text-sm font-bold text-white">{t.name}</p>
-                    <p className="text-xs text-gray-500">{t.role}</p>
-                  </div>
-                </Card>
-              ))}
-            </div>
-          </section>
-
           {/* CTA */}
           <section className="py-24">
             <Container>
@@ -168,7 +118,7 @@ export function About() {
                   Let's build something great together
                 </h2>
                 <p className="text-gray-400 mb-8 max-w-lg mx-auto">
-                  Tell us about your project and we'll get back to you within 24 hours.
+                  Tell us about your project and what you'd like to build.
                 </p>
                 <Link
                   to="/contact"

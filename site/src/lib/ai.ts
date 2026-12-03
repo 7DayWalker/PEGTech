@@ -52,7 +52,7 @@ export const ai = {
     key_points?: string
   }) => api.post("/api/ai/content", data),
 
-  /** AI CSR — first response before human joins */
+  /** AI CSR — public chat with offline staff escalation where appropriate */
   csrResponse: (data: {
     message: string
     session_id?: string

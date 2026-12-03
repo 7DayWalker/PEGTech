@@ -1,12 +1,14 @@
 """
 PEGTech — FastAPI backend for client-services agency platform.
 """
+import asyncio
 import os
-from urllib.parse import urlparse
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
 class ImmutableStaticFiles(StaticFiles):
     """Content-hashed assets: safe to cache forever."""
@@ -17,12 +19,14 @@ class ImmutableStaticFiles(StaticFiles):
         return resp
 
 print("boot: importing app ...", flush=True)
-from app.config import ALLOWED_ORIGINS, APP_BUILD
-from app.db import init_db
+from app.config import ALLOWED_ORIGINS, APP_BUILD, validate_runtime_config
+from app.db import assert_schema_ready, engine
+from app.origin_policy import origin_rejection
 
-print("boot: connecting to database ...", flush=True)
-init_db()
-print("boot: database ready", flush=True)
+validate_runtime_config()
+print("boot: validating migrated database schema ...", flush=True)
+assert_schema_ready()
+print("boot: database schema ready", flush=True)
 
 
 def _seed_if_empty():
@@ -83,8 +87,8 @@ _seed_if_empty()
 _reset_admin_if_requested()
 print("boot: startup sequence complete", flush=True)
 
-# Import routers individually with try/except so a stale cached router
-# (e.g. schemas.py missing EnquiryIn) cannot crash the whole app.
+# All production routers are required. A missing import must fail startup
+# rather than leave a deceptively healthy API with endpoints silently absent.
 import importlib
 _routers = []
 for _mod_name in ("public", "admin", "clients", "projects", "leads",
@@ -92,42 +96,110 @@ for _mod_name in ("public", "admin", "clients", "projects", "leads",
                   "messaging", "webhooks", "media", "meetings"):
     try:
         _mod = importlib.import_module(f"app.routers.{_mod_name}")
-        _routers.append(_mod.router)
-        print(f"router loaded: {_mod_name}", flush=True)
     except Exception as _e:
-        print(f"router SKIPPED ({_mod_name}): {_e}", flush=True)
+        raise RuntimeError(f"Required router app.routers.{_mod_name} failed to import") from _e
+    _routers.append(_mod.router)
+    print(f"router loaded: {_mod_name}", flush=True)
 
-# Auth router is also imported defensively so a failure there
-# cannot take down the whole service.
 try:
     from app.security_routes import router as auth_router
-    print("router loaded: auth", flush=True)
 except Exception as _e:
-    print(f"router SKIPPED (auth): {_e}", flush=True)
-    auth_router = None
+    raise RuntimeError("Required authentication router failed to import") from _e
+print("router loaded: auth", flush=True)
 
-app = FastAPI(title="PEGTech — Platform API", version="2.0.0",
-              docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+async def _conversion_analytics_retention_loop():
+    from app.conversion_analytics import purge_expired_conversion_events
+
+    while True:
+        try:
+            deleted = await asyncio.to_thread(purge_expired_conversion_events)
+            if deleted:
+                print(f"analytics retention: deleted {deleted} expired event(s)", flush=True)
+        except Exception as exc:
+            print(f"analytics retention sweep failed: {exc}", flush=True)
+        await asyncio.sleep(24 * 60 * 60)
+
+
+async def _notification_outbox_loop():
+    from app.notification_outbox import process_due_notifications, purge_notification_audit
+
+    loop = asyncio.get_running_loop()
+    next_retention_sweep = 0.0
+    while True:
+        try:
+            processed = await asyncio.to_thread(process_due_notifications, 10)
+            if processed:
+                print(f"notification outbox: processed a batch of {processed} due notification(s)", flush=True)
+        except Exception as exc:
+            print(f"notification outbox delivery sweep failed: {exc}", flush=True)
+
+        if loop.time() >= next_retention_sweep:
+            try:
+                deleted = await asyncio.to_thread(purge_notification_audit)
+                if deleted:
+                    print(f"notification outbox retention: deleted {deleted} expired audit record(s)", flush=True)
+            except Exception as exc:
+                print(f"notification outbox retention sweep failed: {exc}", flush=True)
+            next_retention_sweep = loop.time() + 24 * 60 * 60
+
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    background_tasks = [
+        asyncio.create_task(_conversion_analytics_retention_loop()),
+        asyncio.create_task(_notification_outbox_loop()),
+    ]
+    try:
+        yield
+    finally:
+        for task in background_tasks:
+            task.cancel()
+        for task in background_tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+app = FastAPI(
+    title="PEGTech — Platform API",
+    version="2.0.0",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
 
 if ALLOWED_ORIGINS:
-    app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
-                       allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=True,
+    )
 
 
 @app.middleware("http")
 async def origin_guard(request, call_next):
-    """CSRF guard: mutating requests require matching Origin header."""
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("origin")
-        if origin and origin != "null":
-            try:
-                origin_host = urlparse(origin).netloc.lower()
-            except Exception:
-                origin_host = ""
-            host = (request.headers.get("host") or "").lower()
-            allowed = origin_host and (origin_host == host or origin.rstrip("/") in ALLOWED_ORIGINS)
-            if not allowed:
-                return JSONResponse({"detail": "Cross-site request rejected."}, status_code=403)
+    """Reject cross-origin mutations and fail closed for cookie-authenticated ones.
+
+    Server-to-server webhooks may legitimately omit Origin; they are validated
+    by their provider signatures. Browser mutations carrying the session cookie
+    must include a matching, non-null Origin.
+    """
+    rejection = origin_rejection(
+        method=request.method,
+        origin=request.headers.get("origin"),
+        host=request.headers.get("host"),
+        scheme=request.headers.get("x-forwarded-proto") or request.url.scheme,
+        has_session_cookie=bool(request.cookies.get("pegtech_session")),
+        allowed_origins=ALLOWED_ORIGINS,
+    )
+    if rejection:
+        return JSONResponse({"detail": rejection}, status_code=403)
     return await call_next(request)
 
 
@@ -136,9 +208,22 @@ def version():
     return {"v": APP_BUILD}
 
 
+@app.get("/api/health/live")
+def liveness():
+    """Liveness probe: the process is serving; deliberately does not touch dependencies."""
+    return {"ok": True, "service": "pegtech-api", "status": "live"}
+
+
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "pegtech-api"}
+    """Readiness probe: the process is serving and the configured database answers."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as exc:
+        print(f"readiness check failed: database unavailable: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail="Database unavailable.") from exc
+    return {"ok": True, "service": "pegtech-api", "database": "ready"}
 
 
 
@@ -162,8 +247,17 @@ if os.path.isfile(INDEX):
     def spa(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found.")
-        candidate = os.path.normpath(os.path.join(SITE_DIST, full_path))
+        root = os.path.realpath(SITE_DIST)
+        candidate = os.path.realpath(os.path.join(root, full_path))
         headers = {"Cache-Control": "no-cache, must-revalidate"}
-        if full_path and candidate.startswith(os.path.normpath(SITE_DIST)) and os.path.isfile(candidate):
-            return FileResponse(candidate, headers=headers)
+        try:
+            is_inside_site = os.path.commonpath((root, candidate)) == root
+        except ValueError:
+            is_inside_site = False
+        if full_path and is_inside_site:
+            if os.path.isfile(candidate):
+                return FileResponse(candidate, headers=headers)
+            route_index = os.path.join(candidate, "index.html")
+            if os.path.isfile(route_index):
+                return FileResponse(route_index, headers=headers)
         return FileResponse(INDEX, headers=headers)

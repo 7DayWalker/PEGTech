@@ -326,7 +326,7 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
         if (data.stub) {
           show("Google Calendar isn't connected yet — nothing was actually sent (see details below).", "info");
         } else if (data.status === "sent") {
-          show(`Calendar invite sent to ${data.attendee_email}.`, "success");
+          show("Calendar event created. Google was asked to notify the attendee; inbox delivery is not confirmed.", "success");
         } else {
           show(data.error || "Couldn't send the invite.", "error");
         }
@@ -626,7 +626,8 @@ export function MessageCenterModal({ isOpen, onClose, entityType, entityId, enti
                   </div>
                 ) : lastInviteResult.status === "sent" ? (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 space-y-1.5">
-                    <p className="font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Invite sent to {lastInviteResult.attendee_email}</p>
+                    <p className="font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Calendar event created for {lastInviteResult.attendee_email}</p>
+                    <p>Google was asked to send an attendee update; inbox delivery is not confirmed.</p>
                     <div className="flex items-center gap-3">
                       {lastInviteResult.google_event_link && (
                         <a href={lastInviteResult.google_event_link} target="_blank" rel="noreferrer" className="flex items-center gap-1 underline hover:text-white">

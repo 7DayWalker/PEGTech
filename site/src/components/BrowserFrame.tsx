@@ -18,7 +18,16 @@ export function BrowserFrame({ src, alt, url = "app.pegtech.co" }: { src: string
           </div>
         </div>
       </div>
-      <img src={src} alt={alt} className="w-full h-auto" />
+      <img
+        src={src}
+        alt={alt}
+        width={1536}
+        height={1024}
+        loading="eager"
+        fetchPriority="high"
+        decoding="async"
+        className="w-full h-auto"
+      />
     </div>
   );
 }

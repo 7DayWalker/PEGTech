@@ -27,7 +27,9 @@ class AdminUser(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     projects = relationship("Project", back_populates="owner")
-    applications = relationship("Application", back_populates="reviewer")
+    applications = relationship(
+        "Application", back_populates="reviewer", foreign_keys="Application.reviewer_id"
+    )
 
 
 class ClientUser(Base):
@@ -360,19 +362,23 @@ class Application(Base):
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     role_id: Mapped[int] = mapped_column(ForeignKey("career_roles.id", ondelete="CASCADE"), nullable=False, index=True)
     reviewer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id"), nullable=True)
+    first_response_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    first_response_by_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True,
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str] = mapped_column(String(200), index=True, nullable=False)
     phone: Mapped[str] = mapped_column(String(60), nullable=False)
     experience: Mapped[str] = mapped_column(Text, nullable=False)
     answers: Mapped[str] = mapped_column(Text, default="[]")  # JSON list
     flags: Mapped[str] = mapped_column(Text, default="[]")  # JSON list of AI review flags
-    status: Mapped[str] = mapped_column(String(20), default="interviewing")  # interviewing, hired, rejected
+    status: Mapped[str] = mapped_column(String(20), default="new")  # new, interviewing, hired, rejected
     ai_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # AI-computed 0-100
     ai_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # AI call summarization
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     role = relationship("CareerRole", back_populates="applications")
-    reviewer = relationship("AdminUser", back_populates="applications")
+    reviewer = relationship("AdminUser", back_populates="applications", foreign_keys=[reviewer_id])
 
 
 # ---------------------------------------------------------------------------
@@ -548,7 +554,45 @@ class Enquiry(Base):
     service: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(40), default="new", index=True)
+    assignee_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    first_response_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    first_response_by_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SiteConversionEvent(Base):
+    """Consent-based, first-party funnel event; intentionally stores no PII."""
+    __tablename__ = "site_conversion_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    event_name: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    session_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    path: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class NotificationOutbox(Base):
+    """Durable delivery state for intake emails; message bodies are rendered from source records."""
+    __tablename__ = "notification_outbox"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    notification_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    source_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    recipient: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Delivery lifecycle: pending, sending, sent, blocked_config, dead_letter.
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -612,16 +656,12 @@ class MessageLog(Base):
 # Meeting invites (Phase 6)
 # ---------------------------------------------------------------------------
 class MeetingInvite(Base):
-    """A real calendar-invite send attempt triggered from a lead
-    conversation, once staff confirm a date/time that an AI pass (or
-    they themselves) noticed was agreed with the prospect. Logged
-    regardless of whether calendar_client actually reached Google
-    (`stub=False`) or ran in stub mode because Google OAuth isn't
-    configured yet (`stub=True`, see config.GOOGLE_CALENDAR_* and
-    docs/google-calendar-setup.md) — this table is the one place staff
-    (or the AI) can check "was an invite actually sent for this lead"
-    instead of trusting any chat claim. That's the exact gap Phase 5
-    closed for AI-drafted text; this closes it for the real action too."""
+    """A Calendar event creation attempt triggered from a lead conversation,
+    after staff confirm meeting details. Logged whether calendar_client reached
+    Google (`stub=False`) or ran in stub mode because OAuth is not configured
+    (`stub=True`, see config.GOOGLE_CALENDAR_* and docs/google-calendar-setup.md).
+    This record lets staff verify event creation and inspect invite details; a
+    successful Calendar API response does not prove attendee email delivery."""
     __tablename__ = "meeting_invites"
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
@@ -633,7 +673,7 @@ class MeetingInvite(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer, default=15)
     timezone: Mapped[str] = mapped_column(String(60), default="UTC")
     add_meet_link: Mapped[bool] = mapped_column(Boolean, default=True)
-    status: Mapped[str] = mapped_column(String(20), default="stub")  # stub, sent, failed
+    status: Mapped[str] = mapped_column(String(20), default="stub")  # stub, sent (event created), failed
     stub: Mapped[bool] = mapped_column(Boolean, default=True)
     google_event_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     google_event_link: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)

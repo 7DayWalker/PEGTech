@@ -112,12 +112,12 @@ export function ImportLeadsModal({ isOpen, onClose, onImported }: Props) {
             </p>
 
             <p className="text-xs text-amber-300/90 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2">
-              Since outreach is WhatsApp-first right now (no paid ads running), add a{" "}
-              <span className="text-white font-medium">WhatsApp Confidence</span> column before uploading —
-              Verified/Claimed/leave blank — ideally backed by a quick{" "}
-              <code className="text-[11px]">wa.me/&lt;number&gt;</code> click-to-chat check, or evidence like
-              a WhatsApp button on their Google Business Profile or website. Leads with no evidence still
-              import, just flagged, since there's no way to be 100% certain before a real send.
+              The <span className="text-white font-medium">WhatsApp Confidence</span> column records
+              reachability research (Verified/Claimed/blank), ideally backed by a{" "}
+              <code className="text-[11px]">wa.me/&lt;number&gt;</code> check or a public WhatsApp button.
+              This is not marketing consent: a public number or reachability check does not authorize
+              outreach. Record explicit WhatsApp opt-in separately before sending marketing messages;
+              follow the active customer-service window and approved-template rules.
             </p>
 
             <button

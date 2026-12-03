@@ -9,11 +9,11 @@ from app.config import ADMIN_EMAIL, ADMIN_PASSWORD
 
 
 FAQS = [
-    ("What services does PEGTech offer?", "We build web applications, AI solutions, digital marketing campaigns, brand identities, and provide tech consulting."),
-    ("How long does a typical project take?", "Most projects range from 4 to 12 weeks depending on scope and complexity."),
-    ("Do you work with startups?", "Yes! We love working with early-stage companies to build their digital foundations."),
-    ("What is your pricing model?", "Project-based pricing with clear milestones. We also offer retainer options for ongoing support."),
-    ("Do you provide ongoing support?", "Yes, we offer maintenance and support packages after project launch."),
+    ("What services does PEGTech offer?", "PEGTech works on web applications, mobile apps, AI solutions, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement."),
+    ("How long does a typical project take?", "Timelines depend on scope, complexity, and project requirements. We outline a proposed schedule in the project proposal after discussing the work."),
+    ("Do you work with startups?", "We can discuss projects with startups, from early product planning through implementation. Scope and fit depend on your goals and requirements."),
+    ("What is your pricing model?", "Fees depend on the agreed scope. The written proposal or agreement sets out fees, payment milestones, and any ongoing support for that engagement."),
+    ("Do you provide ongoing support?", "Ongoing maintenance or support can be discussed and included in a written agreement where it fits the project."),
 ]
 
 JOBS = [

@@ -12,7 +12,7 @@ export function Terms() {
       <GlowBackground />
       <Container className="relative max-w-3xl">
         <h1 className="text-3xl sm:text-4xl font-bold text-white mb-2">Terms of Service</h1>
-        <p className="text-sm text-slate-500 mb-10">Last updated: 1 December 2026</p>
+        <p className="text-sm text-slate-500 mb-10">Last updated: 26 October 2026</p>
 
         <div className="prose prose-invert prose-slate max-w-none space-y-8 text-slate-300">
           <section>
@@ -55,10 +55,11 @@ export function Terms() {
               Where meeting scheduling is available, PEGTech staff may create a Google
               Calendar event and invite an attendee after reviewing and confirming the
               meeting details. The attendee name and email address and the event details
-              are sent to Google to create the event and deliver the invitation. Google
-              Calendar and Google Meet are third-party services subject to Google’s own
-              terms and policies. An invitation or Meet link does not guarantee that the
-              attendee will accept or attend the meeting.
+              are sent to Google to create the event. PEGTech asks Google Calendar to
+              notify attendees, but a successful event-creation response does not confirm
+              inbox delivery. Google Calendar and Google Meet are third-party services
+              subject to Google’s own terms and policies. An invitation or Meet link does
+              not guarantee that the attendee will accept or attend the meeting.
             </p>
           </section>
 

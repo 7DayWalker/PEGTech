@@ -1,6 +1,7 @@
 /** Services page — overview with links to individual service pages. */
 import { Link } from "react-router-dom";
 import { useTitle } from "../lib/useTitle";
+import { trackConversionEvent } from "../lib/conversionAnalytics";
 import { Card } from "../components/Card";
 import { Container, SectionHeader } from "../components/Section";
 import { Badge } from "../components/Badge";
@@ -30,22 +31,20 @@ import {
   LifeBuoy,
 } from "lucide-react";
 
-const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string; features: string[]; startingAt: string; popular?: boolean }> = [
+const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string; features: string[] }> = [
   {
     id: "web",
     name: "Web Development",
-    desc: "Custom websites and web applications built for performance, security, and scale. From landing pages to full web platforms.",
+    desc: "Custom websites and web applications scoped around your requirements, from landing pages to full web platforms.",
     icon: "Globe",
     features: ["Responsive design", "SEO-friendly architecture", "Fast loading speeds", "CMS integration"],
-    startingAt: "$1,500",
   },
   {
     id: "app",
     name: "Mobile Apps",
-    desc: "iOS and Android apps that engage your customers and streamline your business operations.",
+    desc: "iOS and Android apps designed around your customer-facing or internal workflows.",
     icon: "Smartphone",
     features: ["Cross-platform", "Push notifications", "Offline mode", "App store deployment"],
-    startingAt: "$2,500",
   },
   {
     id: "ai",
@@ -53,24 +52,20 @@ const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string;
     desc: "AI agents, automation, and machine learning tailored to your business — from customer service to lead scoring.",
     icon: "Cpu",
     features: ["AI chatbots", "Lead scoring", "Call summarization", "Content generation"],
-    startingAt: "$2,000",
-    popular: true,
   },
   {
     id: "marketing",
     name: "Digital Marketing",
-    desc: "SEO, content strategy, and campaign management that drives growth and measurable ROI.",
+    desc: "SEO, content strategy, and campaign support, with goals and measurement agreed for each engagement.",
     icon: "Megaphone",
     features: ["SEO audits", "Content strategy", "Paid campaigns", "Analytics & reporting"],
-    startingAt: "$500",
   },
   {
     id: "design",
     name: "Brand & Design",
-    desc: "Visual identity and UI/UX design that resonates with your audience and builds trust.",
+    desc: "Visual identity and UI/UX design aligned with your audience, product, and brand direction.",
     icon: "Palette",
     features: ["Logo design", "Brand guidelines", "UI/UX design", "Design systems"],
-    startingAt: "$500",
   },
   {
     id: "consulting",
@@ -78,7 +73,6 @@ const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string;
     desc: "Technology strategy, architecture review, and fractional CTO support for growing businesses.",
     icon: "Settings",
     features: ["Tech audits", "Architecture review", "CTO support", "Digital strategy"],
-    startingAt: "$100/hr",
   },
 ];
 
@@ -92,22 +86,22 @@ const ICON_MAP: Record<string, React.ElementType> = {
 };
 
 const AI_CAPABILITIES = [
-  { name: "AI Customer Service", desc: "24/7 chat & WhatsApp agent that qualifies leads and answers FAQs.", icon: Headset },
-  { name: "Email Drafting", desc: "On-brand replies and outreach drafted in seconds, reviewed by your team.", icon: Mail },
-  { name: "Call Summarization", desc: "Every sales or support call auto-transcribed and summarized with next steps.", icon: Phone },
-  { name: "Lead Scoring", desc: "AI ranks inbound leads by intent and value so your team calls the right ones first.", icon: Target },
-  { name: "Proposal Generation", desc: "Scoped, priced proposals generated from a discovery call in minutes.", icon: FileText },
-  { name: "Meeting Assistant", desc: "Automated notes, action items, and follow-ups from every client meeting.", icon: CalendarCheck },
-  { name: "Content Generator", desc: "Blog posts, social captions, and ad copy drafted in your brand voice.", icon: PenTool },
-  { name: "Revenue-Leak Audit", desc: "AI analysis that finds where your business loses money — slow replies, dead leads, ad waste.", icon: TrendingDown, link: "/audit", linkLabel: "Run your free audit" },
+  { name: "AI Customer Service", desc: "Web or messaging assistants can answer common questions and route enquiries; channel availability depends on integrations.", icon: Headset },
+  { name: "Email Drafting", desc: "Draft replies and outreach in your brand voice for your team to review and approve.", icon: Mail },
+  { name: "Call Summarization", desc: "Transcription and call summaries can be added where your platform, permissions, and consent allow.", icon: Phone },
+  { name: "Lead Scoring", desc: "Custom scoring can help prioritize enquiries using the data and criteria your team approves.", icon: Target },
+  { name: "Proposal Generation", desc: "Proposal workflows can be built around approved templates and discovery details.", icon: FileText },
+  { name: "Meeting Assistant", desc: "Meeting notes and follow-up drafts can be generated when recording and transcription are enabled appropriately.", icon: CalendarCheck },
+  { name: "Content Generator", desc: "Create first drafts for blogs, social posts, or ads in a chosen brand voice, then review before publishing.", icon: PenTool },
+  { name: "Revenue-Leak Estimate", desc: "A transparent, directional estimate based on your lead volume, response time, pipeline, and average deal size.", icon: TrendingDown, link: "/audit", linkLabel: "Get your estimate" },
 ];
 
 const PROCESS = [
-  { step: "01", name: "Discover", desc: "We audit your current setup, goals, and budget on a free discovery call.", icon: Search },
-  { step: "02", name: "Design", desc: "Wireframes and visual design, reviewed with you before a line of code is written.", icon: PencilRuler },
-  { step: "03", name: "Build", desc: "Agile development with weekly check-ins — AI-accelerated for speed without cutting corners.", icon: Code2 },
-  { step: "04", name: "Launch", desc: "QA, deployment, and a smooth go-live with zero surprises.", icon: Rocket },
-  { step: "05", name: "Support", desc: "Ongoing maintenance, monitoring, and AI-powered support after launch.", icon: LifeBuoy },
+  { step: "01", name: "Discover", desc: "Discuss your current setup, goals, and budget on a discovery call.", icon: Search },
+  { step: "02", name: "Design", desc: "Review wireframes and visual direction before development begins.", icon: PencilRuler },
+  { step: "03", name: "Build", desc: "Iterative development with review points planned for your project.", icon: Code2 },
+  { step: "04", name: "Launch", desc: "Testing, deployment, and a planned handoff for launch.", icon: Rocket },
+  { step: "05", name: "Support", desc: "Ongoing maintenance and monitoring can be scoped to your project's needs.", icon: LifeBuoy },
 ];
 
 export function Services() {
@@ -129,9 +123,9 @@ export function Services() {
               for growing businesses
             </h1>
             <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
-              Web, mobile, AI, marketing, design, and consulting — built for businesses
-              worldwide. Pick a service below or book a call and we'll
-              recommend the right mix for your goals.
+              Web, mobile, AI, marketing, design, and consulting for growing businesses.
+              Explore the services below or request a consultation to discuss your goals.
+              Features shown are examples, not automatic inclusions; scope and availability are agreed for each engagement.
             </p>
           </SectionHeader>
         </Container>
@@ -148,14 +142,9 @@ export function Services() {
                   key={s.id}
                   hover
                   padding="lg"
-                  className={`group relative reveal-up ${s.popular ? "border-accent/40 shadow-xl shadow-accent/10" : ""}`}
+                  className="group relative reveal-up"
                   style={{ animationDelay: `${0.1 + i * 0.08}s` }}
                 >
-                  {s.popular && (
-                    <Badge variant="accent" className="absolute -top-3 right-6">
-                      Most Requested
-                    </Badge>
-                  )}
                   <ServicePhoto serviceId={s.id} icon={Icon} className="h-36 md:h-40" />
                   <h3 className="text-xl font-bold text-white mb-3 group-hover:text-gemini-blue transition-colors">
                     {s.name}
@@ -171,10 +160,11 @@ export function Services() {
                   </div>
                   <div className="border-t border-white/10 pt-4 flex items-center justify-between">
                     <span className="text-xs font-bold text-gemini-blue uppercase tracking-wider">
-                      Starting at {s.startingAt}
+                      Scope-based pricing
                     </span>
                     <Link
                       to="/book"
+                      onClick={() => trackConversionEvent("service_cta_click")}
                       className="inline-flex items-center gap-1 text-gray-400 text-sm font-medium hover:text-white transition-colors"
                     >
                       Get started <ArrowRight size={16} />
@@ -191,11 +181,11 @@ export function Services() {
       <section className="py-24 border-y border-white/10 bg-dark-900/40 relative">
         <Container className="relative">
           <SectionHeader>
-            <Badge className="mb-4 inline-block">AI, Built In</Badge>
-            <h2 className="text-balance">Every project ships with AI on day one</h2>
+            <Badge className="mb-4 inline-block">AI, When Useful</Badge>
+            <h2 className="text-balance">Practical AI, where it fits</h2>
             <p className="mt-4 text-lg text-gray-400 max-w-2xl mx-auto">
-              These aren't bolt-on features — they're the same AI tooling our own team
-              runs on, available as part of any engagement.
+              We assess where AI could help your workflow. Features, integrations, data access,
+              and delivery timelines are agreed for each project; AI is not automatically included.
             </p>
           </SectionHeader>
 
@@ -233,8 +223,7 @@ export function Services() {
             <Badge className="mb-4 inline-block">How We Work</Badge>
             <h2 className="text-balance">From first call to launch day</h2>
             <p className="mt-4 text-lg text-gray-400 max-w-2xl mx-auto">
-              A clear, five-step process — so you always know what's happening and
-              what's next.
+              A five-step process with project checkpoints to keep the scope and next steps visible.
             </p>
           </SectionHeader>
 
@@ -293,12 +282,14 @@ export function Services() {
             <div className="flex flex-col sm:flex-row gap-4 justify-center">
               <Link
                 to="/book"
+                onClick={() => trackConversionEvent("service_cta_click")}
                 className="btn-primary text-base px-8 py-4 w-full sm:w-auto"
               >
-                Book a Consultation
+                Request a Consultation
               </Link>
               <Link
                 to="/contact"
+                onClick={() => trackConversionEvent("service_cta_click")}
                 className="btn-outline text-base px-8 py-4 w-full sm:w-auto"
               >
                 Send a Message

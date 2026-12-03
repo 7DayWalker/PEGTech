@@ -14,12 +14,9 @@ export function Footer() {
               <img src={logoMark} alt="PEGTech" className="h-9 w-9 object-contain" />
               <span>PEG<span className="text-gradient">Tech</span></span>
             </div>
-            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 mb-6 ml-1.5">
-              A Paul Edison Group Company
-            </p>
-            <p className="text-slate-400 text-sm leading-relaxed max-w-xs">
-              Web applications, AI solutions, and digital services for modern
-              businesses worldwide. WhatsApp-first, built for growth.
+            <p className="text-slate-400 text-sm leading-relaxed max-w-xs mt-3">
+              Web applications, mobile apps, AI solutions, and digital services
+              scoped for modern businesses.
             </p>
             <div className="mt-6 flex flex-col gap-3 text-sm">
               <a
@@ -29,7 +26,7 @@ export function Footer() {
                 className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors w-fit"
               >
                 <span className="w-5 h-5 rounded-full bg-green-500 flex items-center justify-center text-[8px] font-bold text-white">W</span>
-                WhatsApp (Meta-verified)
+                WhatsApp
               </a>
               <a
                 href="mailto:hello@pegtech.co"
@@ -61,7 +58,7 @@ export function Footer() {
         </div>
         <div className="border-t border-white/10 pt-8 flex flex-col items-center text-center gap-2">
           <p className="text-xs text-slate-500">
-            © {new Date().getFullYear()} PEGTech. Built for modern businesses. Serving clients worldwide.
+            © {new Date().getFullYear()} PEGTech. Digital services for modern businesses.
           </p>
           <p className="text-[11px] text-slate-600/70">
             PEGTech is a trading name of PAUL EDISON LIMITED (RC 1833166).

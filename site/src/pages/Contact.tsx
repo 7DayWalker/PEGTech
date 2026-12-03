@@ -1,9 +1,9 @@
 /** Contact page — contact form and contact info. */
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useTitle } from "../lib/useTitle";
 import { useToast } from "../lib/Toast";
 import { api } from "../lib/api";
+import { trackConversionEvent } from "../lib/conversionAnalytics";
 import { Button } from "../components/Button";
 import { Input, Textarea, Select } from "../components/Input";
 import { Card } from "../components/Card";
@@ -24,7 +24,6 @@ const SERVICES = [
 
 export function Contact() {
   useTitle("Contact — PEGTech");
-  const navigate = useNavigate();
   const { show } = useToast();
   const [form, setForm] = useState({
     name: "",
@@ -43,12 +42,14 @@ export function Contact() {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const res = await api.post("/api/public/contact", form);
+      const res = await api.post("/api/public/enquiries", form);
       if (res.ok) {
-        show("Thanks! We'll get back to you within 24 hours.", "success");
-        navigate("/");
+        trackConversionEvent("contact_success");
+        show("Thanks! Your enquiry has been received.", "success");
+        setForm({ name: "", email: "", company: "", service: "", message: "" });
       } else {
-        show("Message failed to send. Please try again.", "error");
+        const data = await res.json().catch(() => ({}));
+        show(data.detail || "Message failed to send. Please try again.", "error");
       }
     } catch {
       show("Message failed to send. Please try again.", "error");
@@ -94,7 +95,7 @@ export function Contact() {
                     <h3 className="font-bold text-white">Location</h3>
                     <p className="text-gray-400 text-sm">
                       Nigeria-based<br />
-                      Serving clients worldwide
+                      Remote collaboration available
                     </p>
                   </div>
                 </div>
@@ -108,7 +109,7 @@ export function Contact() {
                     <span className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center text-[10px] font-bold text-white shrink-0">WA</span>
                     <div>
                       <h3 className="font-bold text-white">WhatsApp</h3>
-                      <p className="text-gray-400 text-sm">Meta-verified business</p>
+                      <p className="text-gray-400 text-sm">Open a WhatsApp conversation</p>
                     </div>
                   </a>
                 </div>

@@ -3,14 +3,17 @@ Pydantic v2 schemas for PEGTech API.
 """
 from datetime import date, datetime
 from typing import List, Optional, Literal
-from pydantic import BaseModel, Field, EmailStr, field_validator
+from uuid import UUID
+from pydantic import BaseModel, Field, EmailStr, ConfigDict, field_validator, model_validator
 
 
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
 class Token(BaseModel):
-    access_token: str
+    # Production sessions use only the HttpOnly cookie; development/preview
+    # may return an in-memory token when the preview proxy strips cookies.
+    access_token: Optional[str] = None
     token_type: str = "bearer"
     typ: Optional[str] = None
     role: Optional[str] = None
@@ -340,7 +343,7 @@ class OutreachDraftOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Meeting invites (Phase 6) — real Google Calendar invite sending
+# Meeting invites (Phase 6) — Google Calendar event creation
 # ---------------------------------------------------------------------------
 class MeetingDetectionOut(BaseModel):
     """Result of an AI pass over a lead's conversation looking for a
@@ -566,6 +569,8 @@ class ApplicationCreate(ApplicationBase):
 class ApplicationOut(ApplicationBase):
     id: int
     reviewer_id: Optional[int] = None
+    first_response_at: Optional[datetime] = None
+    first_response_by_id: Optional[int] = None
     flags: str
     status: str
     ai_score: Optional[int] = None
@@ -931,10 +936,51 @@ class EnquiryOut(BaseModel):
     service: Optional[str] = None
     message: str
     status: str
+    assignee_id: Optional[int] = None
+    first_response_at: Optional[datetime] = None
+    first_response_by_id: Optional[int] = None
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class EnquiryStatusUpdate(BaseModel):
+    status: Literal["new", "contacted", "resolved"]
+    assignee_id: Optional[int] = None
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: Literal["new", "interviewing", "hired", "rejected"]
+    reviewer_id: Optional[int] = None
+
+
+class SiteConversionEventIn(BaseModel):
+    """Strict, PII-free event contract for optional website funnel analytics."""
+    model_config = ConfigDict(extra="forbid")
+
+    event_name: Literal[
+        "service_cta_click",
+        "contact_page_view",
+        "booking_page_view",
+        "contact_success",
+        "booking_success",
+    ]
+    session_id: UUID
+    path: Literal["/services", "/contact", "/book"]
+
+    @model_validator(mode="after")
+    def _path_matches_event(self):
+        expected_path = {
+            "service_cta_click": "/services",
+            "contact_page_view": "/contact",
+            "booking_page_view": "/book",
+            "contact_success": "/contact",
+            "booking_success": "/book",
+        }[self.event_name]
+        if self.path != expected_path:
+            raise ValueError("Analytics event path does not match the event type.")
+        return self
 
 
 # ---------------------------------------------------------------------------

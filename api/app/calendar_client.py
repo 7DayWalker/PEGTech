@@ -1,14 +1,11 @@
 """
-Google Calendar real invite-sending (Phase 6).
+Google Calendar event creation (Phase 6).
 
-Why this exists: Phase 5 stopped an AI draft from *claiming* a calendar
-invite was already sent when nothing could actually send one — but that
-only suppressed a false claim, it didn't close the underlying capability
-gap. This module is the real capability: given a confirmed date/time and
-attendee, it creates an actual Google Calendar event with the lead
-invited as a guest. Google itself then emails them a proper invite
-(with Accept/Decline buttons) because `sendUpdates=all` is set — one API
-call both books the meeting and notifies the attendee.
+This module creates a Google Calendar event from staff-confirmed meeting
+details and lists the lead as an attendee. The request sets
+`sendUpdates=all`, asking Google Calendar to notify attendees. A successful
+API response confirms event creation, not inbox delivery or acceptance by
+the attendee.
 
 STUB MODE: until a real Google OAuth refresh token is configured (see
 config.GOOGLE_CALENDAR_* and docs/google-calendar-setup.md), every call
@@ -41,7 +38,7 @@ _TIMEOUT_SECONDS = 15.0
 @dataclass
 class MeetingInviteResult:
     stub: bool
-    status: str  # "sent" | "failed" | "stub"
+    status: str  # "sent" means the Google event was created; it does not prove email delivery
     google_event_id: Optional[str] = None
     google_event_link: Optional[str] = None
     meet_link: Optional[str] = None
@@ -94,12 +91,12 @@ def create_meeting_invite(
     end_at = start_at + timedelta(minutes=duration_minutes)
 
     if not calendar_configured():
+        # Avoid placing attendee contact details or meeting descriptions in logs.
         logger.info(
             "calendar_client STUB (no Google OAuth configured — see "
-            "docs/google-calendar-setup.md): would create event '%s' with "
-            "%s from %s to %s (%s), meet_link=%s",
-            summary, attendee_email, start_at.isoformat(), end_at.isoformat(),
-            timezone, add_meet_link,
+            "docs/google-calendar-setup.md): would create a Calendar event "
+            "from %s to %s (%s), meet_link=%s",
+            start_at.isoformat(), end_at.isoformat(), timezone, add_meet_link,
         )
         return MeetingInviteResult(stub=True, status="stub")
 

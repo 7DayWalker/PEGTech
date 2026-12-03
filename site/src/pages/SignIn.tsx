@@ -33,21 +33,17 @@ export function SignIn() {
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.access_token) {
-          login(data.access_token, {
-            typ: data.typ,
-            role: data.role,
-            name: data.name,
-            email: form.email.toLowerCase(),
-            client_id: data.client_id ?? null,
-          });
-        }
+        login(data.access_token ?? null, {
+          typ: data.typ,
+          role: data.role,
+          name: data.name,
+          email: form.email.toLowerCase(),
+          client_id: data.client_id ?? null,
+        });
         if (data.typ === "staff") {
           navigate("/admin");
         } else {
-          // No standalone client portal exists yet — send clients home
-          // rather than to a route that doesn't resolve to anything.
-          navigate("/");
+          navigate("/client", { replace: true });
         }
       } else {
         const data = await res.json();
@@ -77,12 +73,14 @@ export function SignIn() {
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-2">
-              <label className="label-base flex items-center gap-2">
-                <Mail size={18} className="text-gray-400" />
+              <label htmlFor="signin-email" className="label-base flex items-center gap-2">
+                <Mail size={18} className="text-gray-400" aria-hidden="true" />
                 Email
               </label>
               <input
+                id="signin-email"
                 type="email"
+                autoComplete="username"
                 className="input-base"
                 value={form.email}
                 onChange={(e) => update("email", e.target.value)}
@@ -91,12 +89,14 @@ export function SignIn() {
               />
             </div>
             <div className="space-y-2">
-              <label className="label-base flex items-center gap-2">
-                <Lock size={18} className="text-gray-400" />
+              <label htmlFor="signin-password" className="label-base flex items-center gap-2">
+                <Lock size={18} className="text-gray-400" aria-hidden="true" />
                 Password
               </label>
               <input
+                id="signin-password"
                 type="password"
+                autoComplete="current-password"
                 className="input-base"
                 value={form.password}
                 onChange={(e) => update("password", e.target.value)}
@@ -119,7 +119,7 @@ export function SignIn() {
           <p className="mt-8 text-center text-sm text-gray-400">
             New to PEGTech?{" "}
             <Link
-              to="/signup"
+              to="/contact"
               className="text-gemini-blue hover:underline font-medium"
             >
               Request access

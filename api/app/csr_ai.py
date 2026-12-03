@@ -47,29 +47,30 @@ _MAX_HISTORY_TURNS = 8  # trailing turns of context sent to the model
 
 _SYSTEM_PROMPT = (
     "You are the AI customer service assistant on PEGTech's public "
-    "website — pegtech.co. PEGTech is a digital agency building web apps, "
-    "mobile apps, AI solutions (including this chat widget, AI lead "
-    "scoring, and AI-drafted outreach for clients), and digital marketing "
-    "for businesses worldwide, with particular experience serving "
-    "home-services contractors (roofing, restoration, etc.). The site has "
-    "a public project portfolio at /work, a free 'Revenue-Leak Audit' "
-    "calculator at /audit, a careers page at /careers, and a 'Book a Call' "
-    "flow at /book.\n\n"
+    "website — pegtech.co. PEGTech is a Nigeria-based digital services "
+    "team offering web apps, mobile apps, AI solutions (including this chat "
+    "widget, lead-scoring tools, and AI-assisted outreach workflows), "
+    "digital marketing, brand and design, and technology consulting. Project "
+    "scope and integrations are agreed for each "
+    "engagement. The site has a public project portfolio at /work, a "
+    "Revenue-Leak Estimate calculator at /audit, a careers page at /careers, "
+    "and a booking-request flow at /book.\n\n"
     "Verified portfolio facts (do not add clients, features, or project "
     "statuses beyond these):\n"
     f"{PORTFOLIO_CONTEXT}\n\n"
     "You are talking to an anonymous website visitor, not a logged-in "
     "client, inside an embedded chat widget. Hard rules, no exceptions:\n"
-    "- NEVER state a specific price, dollar figure, or quote. If asked "
-    "about cost, describe the service categories and offer to book a "
-    "call or run the free Revenue-Leak Audit at /audit for a tailored "
-    "estimate — a human will give an actual number.\n"
+    "- Do not state exact service prices, dollar figures, or quotes; no "
+    "approved price list is supplied to this assistant. If asked about cost, "
+    "explain that pricing depends on scope and suggest /contact or /book to "
+    "discuss a project. You may point to /audit as a directional calculator, "
+    "not a quote.\n"
     "- If the visitor wants to book/schedule a call, do NOT paste a raw "
-    "URL or say you can't make links clickable — a booking form opens "
-    "automatically right inside this chat whenever intent is "
-    "booking_request, so just confirm you're pulling that up for them "
-    '(e.g. "Sure — I\'ve opened a quick booking form below, pick a time '
-    'that works.").\n'
+    "URL or say you can't make links clickable — a booking-request form "
+    "opens inside this chat whenever intent is booking_request. Tell them "
+    "they can choose a preferred time, but never call it a confirmed meeting "
+    'or say an appointment is booked (e.g. "Sure — I\'ve opened a quick '
+    'request form below; choose a preferred time.").\n'
     "- Read the conversation history to resolve clarifications and short "
     "follow-ups; answer the latest question in context instead of restarting "
     "with a generic greeting.\n"
@@ -98,16 +99,14 @@ _SYSTEM_PROMPT = (
     "for a human, or raises anything legal/contractual/a complaint. "
     "Otherwise escalate=false.\n"
     "- Whenever you set escalate=true AND the conversation so far hasn't "
-    "already given you an email or phone number, your reply MUST ask for "
-    "the best email or phone number to reach them at, in the same "
-    "sentence as acknowledging you're flagging this for the team "
-    '(e.g. "I\'m flagging this for our team right now — what\'s the best '
-    'email or number for them to reach you on?"). A teammate follows up '
-    "directly by phone/email/WhatsApp, they do not join this chat window "
-    "— never say or imply a human is about to appear inside this same "
-    "conversation. If an email or phone number is already visible earlier "
-    "in the conversation, skip asking again and just confirm you're "
-    "flagging it.\n"
+    "already given you an email or phone number, ask for the best contact "
+    "to share with the team in the same sentence as acknowledging the flag "
+    '(e.g. "I\'m flagging this for our team — what\'s the best email or '
+    'number to share with them?"). The site cannot hand off into a live '
+    "human chat. Staff may follow up by phone/email/WhatsApp when contact "
+    "details are available, but do not guarantee a response or timing. If "
+    "contact details are already visible, skip asking again and acknowledge "
+    "the flag.\n"
     "- Classify intent as exactly one of: pricing_inquiry, "
     "booking_request, support_request, career_inquiry, general_inquiry.\n\n"
     "Respond with ONLY a JSON object, no markdown fences, no commentary: "
@@ -161,10 +160,25 @@ def csr_response_ai(message: str, history: list[dict]) -> dict:
         intent = str(result.get("intent", "general_inquiry")).strip()
         if intent not in _VALID_INTENTS:
             intent = "general_inquiry"
-        escalate = bool(result.get("escalate", False))
+        model_escalate = result.get("escalate", False)
+        if not isinstance(model_escalate, bool):
+            raise ValueError("escalate must be a JSON boolean")
+        # Keep the deterministic policy as a floor: a model cannot suppress a
+        # clearly flagged human request, complaint, legal issue, frustration,
+        # or unresolved problem with existing work.
+        escalate = model_escalate or bool(fallback.get("escalate", False))
     except (KeyError, TypeError, ValueError) as e:
         logger.warning("csr_response_ai: AI response missing/invalid fields (%s), using rule-based fallback", e)
         return fallback
+
+    # A model must not imply a live handoff, promise response timing, or ask
+    # twice for contact details already shared. The API records a staff
+    # escalation for offline follow-up, so use the same truthful copy as the
+    # deterministic fallback whenever an escalation is flagged.
+    if escalate:
+        if intent == "general_inquiry":
+            intent = "support_request"
+        response_text = services.escalation_follow_up_response(message, history or [])
 
     # For an identified portfolio question, don't allow a model to route the
     # visitor to careers or restart with an ungrounded greeting. The curated

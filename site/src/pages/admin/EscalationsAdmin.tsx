@@ -258,11 +258,9 @@ export function EscalationsAdmin() {
               <p className="text-sm text-gray-200">{viewing.reason}</p>
             </div>
 
-            {/* A CSR-widget escalation has no Lead/Client record to call —
-                this contact info (parsed from the chat transcript itself)
-                is the only way a human can actually follow up directly,
-                which is the whole mechanism behind the widget's "a
-                teammate follows up within 2 minutes" promise. */}
+            {/* A CSR-widget escalation has no linked Lead/Client record.
+                Contact details parsed from the transcript let staff follow up;
+                the site does not promise a response-time SLA. */}
             {(viewing.contact_email || viewing.contact_phone) ? (
               <div className="rounded-lg border border-green-500/20 bg-green-500/5 p-3">
                 <p className="text-xs uppercase tracking-wide text-green-400 mb-1">Visitor contact — follow up directly</p>

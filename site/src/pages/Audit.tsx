@@ -1,4 +1,4 @@
-/** AI Revenue-Leak Audit calculator page. */
+/** Transparent Revenue-Leak Estimate calculator page. */
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useTitle } from "../lib/useTitle";
@@ -17,8 +17,16 @@ const RESPONSE_TIMES = ["Under 5 mins", "Under 1 hour", "Same day", "Next day +"
 const PIPELINES = ["CRM / system", "Spreadsheet", "Inbox / DMs only", "Nothing structured"];
 const DEAL_BANDS = ["Under $250", "$250 – $1,500", "$1,500 – $6,000", "$6,000+"];
 
+function formatUsd(value: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  }).format(value);
+}
+
 export function Audit() {
-  useTitle("AI Revenue-Leak Audit — PEGTech");
+  useTitle("Revenue-Leak Estimate — PEGTech");
   const { show } = useToast();
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -40,12 +48,14 @@ export function Audit() {
     setLoading(true);
     try {
       const res = await api.post("/api/public/audit", form);
-      if (res.ok) {
-        const data = await res.json();
-        setResult(data);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        show(data.detail || "We couldn't calculate the estimate. Please check your answers and try again.", "error");
+        return;
       }
+      setResult(data);
     } catch {
-      show("Audit calculation failed. Please try again.", "error");
+      show("Estimate calculation failed. Please try again.", "error");
     } finally {
       setLoading(false);
     }
@@ -59,25 +69,21 @@ export function Audit() {
             <section className="max-w-3xl mx-auto">
               <div className="text-center mb-12">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-green-500/10 text-green-400 border border-green-500/20 mb-4">
-                  <TrendingUp size={16} /> Audit Complete
+                  <TrendingUp size={16} /> Estimate Complete
                 </div>
                 <h1 className="text-3xl font-bold text-white mb-4">
-                  Your Revenue-Leak Report
+                  Your Revenue-Leak Estimate
                 </h1>
                 <p className="text-gray-400">
-                  Based on your inputs, here's your estimated monthly revenue leak.
+                  This directional estimate uses the ranges you selected; it is not a forecast or a measurement of your actual business data. Industry is collected for context and does not change the calculation.
                 </p>
               </div>
 
               <div className="grid md:grid-cols-3 gap-6 mb-8">
                 {[result.annual_leak_usd, result.monthly_leak_usd, result.risk_pct].map(
                   (val: any, i: number) => {
-                    const labels = ["Annual Leak", "Monthly Leak", "Risk Level"];
-                    const formats = [
-                      `$${(val / 1000).toFixed(0)}K`,
-                      `$${(val / 1000).toFixed(0)}K`,
-                      `${val}%`,
-                    ];
+                    const labels = ["Estimated Annual Leakage", "Estimated Monthly Leakage", "Modeled Leakage Index"];
+                    const formats = [formatUsd(result.annual_leak_usd), formatUsd(result.monthly_leak_usd), String(val)];
                     return (
                       <Card key={i} padding="lg" className="text-center">
                         <div className="text-2xl font-bold text-accent mb-1">
@@ -95,14 +101,9 @@ export function Audit() {
                   <div className="flex items-start gap-3">
                     <DollarSign size={24} className="text-gemini-blue mt-0.5" />
                     <div>
-                      <h3 className="font-bold text-white">Estimated Annual Revenue Leak</h3>
+                      <h3 className="font-bold text-white">How this estimate is modeled</h3>
                       <p className="text-sm text-gray-400">
-                        Based on lead response times, pipeline health, and deal size,
-                        your business could be losing approximately{" "}
-                        <span className="text-gemini-blue font-bold">
-                          ${(result.annual_leak_usd / 1000).toFixed(0)}K per year
-                        </span>
-                        .
+                        The calculator maps your selections to fixed representative inputs: 30, 100, 265, or 520 leads per month and $150, $850, $3,600, or $11,000 per deal. The open-ended upper-tier values are assumptions, not midpoints. It applies a fixed 12% base leakage assumption adjusted by response-time and pipeline multipliers, then annualizes the result. The modeled leakage index is a relative score—not a probability or measured risk. Dollar figures are in USD. Industry is collected for context but does not affect the formula; no CRM, advertising account, or actual financial data is connected.
                       </p>
                     </div>
                   </div>
@@ -114,18 +115,18 @@ export function Audit() {
                   to="/book"
                   className="btn-primary text-base px-8 py-4"
                 >
-                  Book a Consultation <ArrowRight size={16} />
+                  Request a Consultation <ArrowRight size={16} />
                 </Link>
               </div>
             </section>
           ) : (
             <section className="max-w-2xl mx-auto">
               <SectionHeader>
-                <Badge variant="accent" className="mb-4 inline-block">AI-Powered Diagnostic</Badge>
-                <h1 className="text-balance"><span className="text-gradient">AI Revenue-Leak Audit</span></h1>
+                <Badge variant="accent" className="mb-4 inline-block">Free Revenue-Leak Estimate</Badge>
+                <h1 className="text-balance"><span className="text-gradient">Revenue-Leak Estimate</span></h1>
                 <p className="mt-4 text-lg text-gray-400">
-                  Answer 5 questions to estimate how much revenue your business is losing
-                  to slow response times, poor pipeline, and ad waste.
+                  Answer five questions for a rough, transparent estimate based on lead volume,
+                  response time, pipeline setup, and average deal size. Results are in USD.
                 </p>
               </SectionHeader>
 
@@ -201,7 +202,7 @@ export function Audit() {
                       disabled={loading}
                       className="w-full py-4"
                     >
-                      {loading ? "Calculating…" : "Run Audit"}
+                      {loading ? "Calculating…" : "Calculate estimate"}
                     </Button>
                   </div>
                 </form>

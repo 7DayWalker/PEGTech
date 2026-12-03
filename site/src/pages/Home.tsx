@@ -1,4 +1,4 @@
-/** Home page — marketing landing page with hero, services, work, testimonials, CTA. */
+/** Home page — marketing landing page with hero, services, work, and consultation CTA. */
 import { Link } from "react-router-dom";
 import { useTitle } from "../lib/useTitle";
 import { Card } from "../components/Card";
@@ -11,7 +11,7 @@ import type { ServiceId } from "../lib/serviceVisuals";
 import { BrowserFrame } from "../components/BrowserFrame";
 import { ProjectCard } from "../components/ProjectCard";
 import { HOME_PROJECTS } from "../lib/projects";
-import productScreenshot from "../assets/product-screenshot-dashboard.png";
+import dashboardIllustration from "../assets/pegtech-dashboard-illustration.svg";
 import {
   Globe,
   Smartphone,
@@ -27,42 +27,35 @@ import {
 } from "lucide-react";
 
 const HOME_SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: React.ElementType }> = [
-  { id: "web", name: "Web Development", desc: "Custom websites and web applications built for performance and scale.", icon: Globe },
-  { id: "app", name: "Mobile Apps", desc: "iOS and Android apps that engage your customers and streamline operations.", icon: Smartphone },
-  { id: "ai", name: "AI Solutions", desc: "AI agents, automation, and machine learning tailored to your business.", icon: Cpu },
-  { id: "marketing", name: "Digital Marketing", desc: "SEO, content strategy, and campaign management that drives growth.", icon: Megaphone },
-  { id: "design", name: "Brand & Design", desc: "Visual identity and UI/UX design that resonates with your audience.", icon: Palette },
-  { id: "consulting", name: "Tech Consulting", desc: "Technology strategy, architecture review, and fractional CTO support.", icon: Settings },
-];
-
-const STATS = [
-  { label: "Projects Delivered", value: "50+" },
-  { label: "Client Retention", value: "94%" },
-  { label: "Avg. Response Time", value: "< 2 hrs" },
-  { label: "Years Experience", value: "8+" },
+  { id: "web", name: "Web Development", desc: "Websites and web applications scoped around product and business requirements.", icon: Globe },
+  { id: "app", name: "Mobile Apps", desc: "Mobile apps scoped around customer-facing or internal workflows.", icon: Smartphone },
+  { id: "ai", name: "AI Solutions", desc: "AI features and automations considered for your workflows, data, and project scope.", icon: Cpu },
+  { id: "marketing", name: "Digital Marketing", desc: "SEO, content strategy, and campaign support with goals agreed for each engagement.", icon: Megaphone },
+  { id: "design", name: "Brand & Design", desc: "Visual identity and UI/UX design aligned with your product and brand direction.", icon: Palette },
+  { id: "consulting", name: "Tech Consulting", desc: "Technology strategy and architecture review scoped to your organization's needs.", icon: Settings },
 ];
 
 const FEATURES = [
   {
     title: "AI Customer Service",
-    desc: "24/7 AI CSR that handles first contact, qualifies leads, and books appointments.",
+    desc: "AI-assisted chat can answer common questions, qualify enquiries, and help visitors request a call. Channel availability depends on the integrations in place.",
     icon: Sparkles,
   },
   {
-    title: "Revenue-Leak Audit",
-    desc: "AI analysis that finds where your business loses money — slow responses, dead leads, ad waste.",
+    title: "Revenue-Leak Estimate",
+    desc: "A quick, directional estimate of potential revenue loss from slow responses and an unstructured lead pipeline.",
     icon: BarChart3,
     link: "/audit",
-    linkLabel: "Run your free audit",
+    linkLabel: "Get your free estimate",
   },
   {
-    title: "WhatsApp-First",
-    desc: "Meta-verified WhatsApp integration — reach customers where they already are.",
+    title: "WhatsApp workflows",
+    desc: "Plan customer conversations around WhatsApp and other channels that fit your audience and provider setup.",
     icon: Clock,
   },
   {
-    title: "Secure & Compliant",
-    desc: "CAN-SPAM compliant, data privacy, and full unsubscribe handling built-in.",
+    title: "Privacy-Aware Delivery",
+    desc: "Discuss data handling, access controls, and applicable privacy requirements before implementation.",
     icon: ShieldCheck,
   },
 ];
@@ -79,7 +72,7 @@ export function Home() {
           <Container className="relative">
             <SectionHeader>
               <Badge variant="default" className="mb-6 inline-block reveal-up uppercase tracking-widest" style={{ animationDelay: "0.1s" }}>
-                Serving clients worldwide • WhatsApp‑first • Meta-verified
+                Nigeria-based digital services team
               </Badge>
               <h1 className="text-balance reveal-up" style={{ animationDelay: "0.2s" }}>
                 <span className="text-gradient">Build smarter.</span>
@@ -88,8 +81,7 @@ export function Home() {
               </h1>
               <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
                 Web applications, mobile apps, AI solutions, and digital marketing — built
-                for businesses worldwide. From first line of code to
-                first paying customer.
+                for growing businesses. From early planning through launch.
               </p>
             </SectionHeader>
 
@@ -104,28 +96,22 @@ export function Home() {
                 to="/book"
                 className="btn-outline text-base px-8 py-4 w-full sm:w-auto"
               >
-                Book a Consultation
+                Request a Consultation
               </Link>
             </div>
 
             {/* Product screenshot in browser frame */}
             <div className="mt-20 max-w-4xl mx-auto reveal-up" style={{ animationDelay: "0.5s" }}>
               <BrowserFrame
-                src={productScreenshot}
-                alt="PEGTech client dashboard product screenshot"
-                url="app.pegtech.co/dashboard"
+                src={dashboardIllustration}
+                alt="Illustrative PEGTech dashboard mockup with sample enquiries, bookings, and application records"
+                url="app.pegtech.co · illustrative mockup"
               />
+              <p className="mt-3 text-center text-xs text-slate-500">
+                Illustrative interface only; records and counts are fictional sample data, not live client information.
+              </p>
             </div>
 
-            {/* Trust stats */}
-            <div className="mt-20 grid grid-cols-2 md:grid-cols-4 gap-8 pt-12 border-t border-white/10">
-              {STATS.map((s, i) => (
-                <div key={s.label} className="text-center reveal-up" style={{ animationDelay: `${0.6 + i * 0.1}s` }}>
-                  <div className="text-3xl font-bold text-gradient">{s.value}</div>
-                  <div className="mt-2 text-sm text-slate-500">{s.label}</div>
-                </div>
-              ))}
-            </div>
           </Container>
         </section>
 
@@ -134,10 +120,10 @@ export function Home() {
           <Container>
             <SectionHeader>
               <Badge className="mb-4 inline-block">Our Expertise</Badge>
-              <h2 className="text-balance">Everything you need to grow online</h2>
+              <h2 className="text-balance">Digital services to support your growth</h2>
               <p className="mt-4 text-lg text-gray-400">
-                Full-stack digital agency services — web, mobile, AI, marketing, design,
-                and consulting. Built for modern businesses.
+                Web, mobile, AI, marketing, design, and consulting services scoped to
+                the needs of each business and engagement.
               </p>
             </SectionHeader>
 
@@ -169,11 +155,11 @@ export function Home() {
         <Section inverse py={32}>
           <Container>
             <SectionHeader className="text-left">
-              <Badge className="mb-4 inline-block">AI-First Delivery</Badge>
-              <h2 className="text-balance mb-4">AI isn't an add-on — it's built into how we work.</h2>
+              <Badge className="mb-4 inline-block">Practical AI</Badge>
+              <h2 className="text-balance mb-4">We use AI when it solves the right problem.</h2>
               <p className="text-lg text-gray-400">
-                Every project leverages AI for faster delivery, lower costs, and better
-                outcomes for your business.
+                We explore automation and AI where they fit your goals, data, and workflow—
+                without forcing them into every project.
               </p>
             </SectionHeader>
 
@@ -234,14 +220,14 @@ export function Home() {
                 Ready to grow your business?
               </h2>
               <p className="text-gray-400 mb-8 max-w-xl mx-auto">
-                Book a free 30-minute discovery call. We'll review your current setup,
-                identify revenue leaks, and outline a growth plan — no obligation.
+                Request a discovery call to discuss your current setup, goals, and possible
+                next steps. A call request is not confirmed until PEGTech responds.
               </p>
               <Link
                 to="/book"
                 className="btn-primary text-base px-8 py-4 w-full sm:w-auto"
               >
-                Book Your Discovery Call
+                Request a Discovery Call
               </Link>
             </Card>
           </Container>

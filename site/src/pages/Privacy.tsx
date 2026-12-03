@@ -1,6 +1,7 @@
 /** PEGTech privacy notice, including the Google Calendar meeting-invite integration. */
 import { Link } from "react-router-dom";
 import { useTitle } from "../lib/useTitle";
+import { clearAnalyticsConsent } from "../lib/conversionAnalytics";
 import { Container, Section } from "../components/Section";
 import { GlowBackground } from "../components/GlowBackground";
 
@@ -12,7 +13,7 @@ export function Privacy() {
       <GlowBackground />
       <Container className="relative max-w-3xl">
         <h1 className="text-3xl sm:text-4xl font-bold text-white mb-2">Privacy Policy</h1>
-        <p className="text-sm text-slate-500 mb-10">Last updated: 1 December 2026</p>
+        <p className="text-sm text-slate-500 mb-10">Last updated: 26 October 2026</p>
 
         <div className="prose prose-invert prose-slate max-w-none space-y-8 text-slate-300">
           <section>
@@ -29,10 +30,25 @@ export function Privacy() {
             <h2 className="text-xl font-semibold text-white mb-2">Information we collect</h2>
             <ul className="list-disc pl-6 space-y-1">
               <li>Contact details you provide directly, such as your name, email address, phone number, company or business name, and project details.</li>
+              <li>Details submitted in enquiry, booking, and job application forms, including a requested date and time or relevant experience.</li>
+              <li>Information entered in the Revenue-Leak Estimate tool, including selected ranges and any optional email address submitted with a report.</li>
               <li>Messages you send us by email or WhatsApp, so we can respond and maintain a record of our conversations.</li>
-              <li>Basic technical information, such as browser type and pages visited, collected to operate and improve the website.</li>
-              <li>When a meeting is scheduled, the attendee email, meeting title and description, date, time, time zone, duration, delivery outcome, and Google event or Meet links associated with the invite.</li>
+              <li>Basic technical information may be recorded in routine security and operations logs. Optional conversion analytics are described below and are off unless you opt in.</li>
+              <li>When staff request a calendar event, the attendee email, meeting title and description, date, time, time zone, duration, event-creation outcome, and Google event or Meet links associated with the invite.</li>
             </ul>
+          </section>
+
+          <section>
+            <h2 className="text-xl font-semibold text-white mb-2">Cookies and browser storage</h2>
+            <p>
+              When you sign in to a staff or client account, PEGTech uses an HttpOnly session cookie to authenticate
+              account requests. The cookie is Secure on HTTPS connections; its default lifetime is 12 hours and may
+              be changed by the deployment configuration. Browser storage also remembers your display theme, your
+              analytics choice, and whether the chat greeting was dismissed in the current tab. A random per-tab
+              analytics identifier is created only if you opt in; see the analytics section below. Clearing site
+              data removes these browser preferences and identifiers, but does not delete records already submitted
+              to PEGTech.
+            </p>
           </section>
 
           <section>
@@ -45,6 +61,34 @@ export function Privacy() {
             <p className="mt-2">We do not sell personal information.</p>
           </section>
 
+          <section id="analytics">
+            <h2 className="text-xl font-semibold text-white mb-2">Optional website analytics</h2>
+            <p>
+              Conversion analytics are off unless you choose “Accept analytics” in the optional notice. If you
+              accept, the conversion-event record stores a limited event type (such as a service call-to-action
+              click, a booking or contact page view, or a successful submission), its route, a random identifier
+              for the current browser tab, and the event time. The identifier is hashed before storage. The
+              analytics payload does not include your name, email address, phone number, form contents, referrer,
+              or advertising identifier, and PEGTech does not use a third-party analytics provider for these events.
+            </p>
+            <p>
+              Events older than 30 days are removed in a daily cleanup by default; the deployment setting may
+              change this window from 1 to 365 days. You can decline analytics or change your choice below. Your
+              choice is stored in your
+              browser until you clear site data.
+            </p>
+            <button
+              type="button"
+              className="text-brand-400 underline"
+              onClick={() => {
+                clearAnalyticsConsent();
+                window.location.reload();
+              }}
+            >
+              Change analytics preference
+            </button>
+          </section>
+
           <section>
             <h2 className="text-xl font-semibold text-white mb-2">Google Calendar and meeting invitations</h2>
             <p>
@@ -55,26 +99,32 @@ export function Privacy() {
               Google Calendar events.
             </p>
             <p>
-              The integration requests the Google Calendar scope{" "}
-              <code>calendar.events.owned</code>. Google describes this permission as
-              allowing an app to see, create, change, and delete events on calendars the
-              account owns. The current PEGTech integration uses the Calendar Events API
-              to create an event only; it does not read, update, or delete existing
-              Calendar events.
+              The setup guide instructs the account owner to authorize the narrow Google
+              Calendar scope{" "}
+              <code>https://www.googleapis.com/auth/calendar.events.owned</code>. Google
+              describes this permission as allowing an app to see, create, change, and
+              delete events on calendars the account owns. PEGTech currently calls the
+              Calendar Events API to create an event on the primary calendar only; the
+              integration does not read, update, or delete existing events. Actual access
+              is determined by the scopes granted to the stored refresh token. A token
+              authorized earlier with a broader scope keeps that access until it is
+              revoked and replaced; see the setup guide before connecting an account.
             </p>
             <p>
               When staff send an invite, the event details provided to Google can include
               the meeting title and description, date and time, time zone, attendee name
               and email address, and a request for a Google Meet link. Google Calendar
-              processes the event and sends the attendee the invitation email. Google’s
-              processing is also subject to Google’s own terms and privacy policy.
+              processes the event and is asked to send an attendee update because PEGTech
+              sets <code>sendUpdates=all</code>. A successful API response confirms event
+              creation, not inbox delivery. Google’s processing is also subject to
+              Google’s own terms and privacy policy.
             </p>
             <p>
               PEGTech keeps an invite audit record associated with the lead, which may
-              include the attendee email, event details, time zone and duration, send
-              status, Google event ID and links, Meet link, and an error message if an
-              attempt fails. We use this information to manage the meeting and verify
-              whether an invitation was actually created. Google Calendar data is not
+              include the attendee email, event details, time zone and duration,
+              event-creation status, Google event ID and links, Meet link, and an error
+              message if an attempt fails. We use this information to manage the meeting
+              and verify whether an event was actually created. Google Calendar data is not
               sold, used for advertising, or used to train general-purpose AI models.
             </p>
             <p>
@@ -111,20 +161,32 @@ export function Privacy() {
             <h2 className="text-xl font-semibold text-white mb-2">How information is shared</h2>
             <p>
               We share information with service providers only as needed to operate our
-              services. Google receives the event information required to create and send a
-              Calendar invitation. Meta processes WhatsApp messages. Our hosting and
-              infrastructure providers process information to run PEGTech’s website and
-              internal systems. We do not sell personal information.
+              services. Google receives event information needed to create a Calendar event
+              and process the attendee-notification request. Meta processes WhatsApp messages.
+              When enabled, Resend processes recipient addresses and message content needed
+              to deliver email notifications. Our hosting and infrastructure providers
+              process information to run PEGTech’s website and internal systems. We do not
+              sell personal information.
             </p>
           </section>
 
           <section>
             <h2 className="text-xl font-semibold text-white mb-2">How long we keep information</h2>
             <p>
-              We retain enquiry, lead, client, and meeting-invitation records for as long as
-              needed to provide our services and meet legal or accounting obligations. We
-              then delete or anonymize information when it is no longer needed, subject to
-              applicable retention requirements.
+              We retain enquiry, lead, client, application, and meeting-invitation records for
+              as long as needed to provide our services and meet legal or accounting
+              obligations. We then delete or anonymize information when it is no longer
+              needed, subject to applicable retention requirements.
+            </p>
+            <p>
+              Optional conversion events are removed after 30 days by default; a deployment
+              setting can change this to between 1 and 365 days. Email-notification records
+              store a recipient address and limited delivery metadata, not a second copy of
+              the submitted form. Terminal delivery records are pruned after 90 days by
+              default (configurable from 1 to 365 days). Pending or in-progress records are
+              retained while work is unresolved. Records blocked by missing email-provider
+              configuration can be retried if it is later added and are subject to the same
+              retention cleanup.
             </p>
           </section>
 

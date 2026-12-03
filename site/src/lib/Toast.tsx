@@ -37,6 +37,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
+            role={t.type === "error" ? "alert" : "status"}
+            aria-atomic="true"
             className={`pointer-events-auto px-4 py-3 rounded-lg shadow-lg flex items-start gap-3 animate-in fade-in slide-in-from-right-2 duration-300 ${
               t.type === "success"
                 ? "bg-green-900 text-green-100 border border-green-700"

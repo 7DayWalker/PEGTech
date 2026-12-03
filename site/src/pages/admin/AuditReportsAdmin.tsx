@@ -1,9 +1,10 @@
-/** Staff dashboard — submitted AI Revenue-Leak Audit reports.
+/** Staff dashboard — submitted Revenue-Leak Estimate reports.
  *
- * The /audit calculator itself is a public, client-facing lead magnet
+ * The /audit estimate itself is a public, client-facing lead magnet
  * (linked from the marketing Home/Services pages) — a prospective
- * customer fills it in to self-estimate how much revenue they're
- * losing. This page is the staff-side counterpart: a queue of everyone
+ * customer fills it in for a directional estimate based on selected ranges,
+ * not a measurement of actual financial data. This page is the staff-side
+ * counterpart: a queue of everyone
  * who actually used it, so the team can see and follow up on inbound
  * interest instead of that data sitting invisible in the database.
  * Backed by the existing staff-only GET /api/audit endpoint.
@@ -82,8 +83,8 @@ export function AuditReportsAdmin() {
 
         {!loading && reports.length === 0 && (
           <Card padding="lg" className="text-center text-gray-400">
-            Nobody has run the public Revenue-Leak Audit yet. Once a visitor does, their
-            submission (industry, estimated leak, and email if they gave one) shows up here.
+            Nobody has run the public Revenue-Leak Estimate yet. Once a visitor does, their
+            submission (industry, modeled estimate, and email if they gave one) shows up here.
           </Card>
         )}
 
@@ -99,7 +100,7 @@ export function AuditReportsAdmin() {
                 <p className="text-2xl font-bold text-white">{withEmail.length}</p>
               </Card>
               <Card padding="md">
-                <p className="text-xs text-gray-400 mb-1">Avg. estimated annual leak</p>
+                <p className="text-xs text-gray-400 mb-1">Avg. modeled annual estimate</p>
                 <p className="text-2xl font-bold text-white">{money(avgLeak)}</p>
               </Card>
             </div>
@@ -114,7 +115,7 @@ export function AuditReportsAdmin() {
                       <th className="px-4 py-3">Contact</th>
                       <th className="px-4 py-3">Inputs</th>
                       <th className="px-4 py-3">Est. annual leak</th>
-                      <th className="px-4 py-3">Risk</th>
+                      <th className="px-4 py-3">Modeled index</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -146,7 +147,7 @@ export function AuditReportsAdmin() {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          <Badge className={`border ${riskClasses(r.risk_pct)}`}>{r.risk_pct}%</Badge>
+                          <Badge className={`border ${riskClasses(r.risk_pct)}`}>{r.risk_pct}</Badge>
                         </td>
                       </tr>
                     ))}

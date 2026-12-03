@@ -59,7 +59,7 @@ export function Nav() {
               }`}
             >
               <Sparkles size={14} className="text-gemini-blue" />
-              <span className="text-transparent bg-clip-text bg-gemini-gradient">Free Audit</span>
+              <span className="text-transparent bg-clip-text bg-gemini-gradient">Free Estimate</span>
             </Link>
           </div>
 
@@ -74,6 +74,14 @@ export function Nav() {
                   >
                     <LayoutDashboard size={15} />
                     Dashboard
+                  </Link>
+                )}
+                {user.typ === "client" && (
+                  <Link
+                    to="/client"
+                    className="text-sm text-slate-400 hover:text-white transition-colors"
+                  >
+                    Client access
                   </Link>
                 )}
                 <button
@@ -91,7 +99,7 @@ export function Nav() {
               </Link>
             )}
             <Link to="/book" className="btn-primary text-xs px-4 py-2 hidden md:inline-flex">
-              Book a Call
+              Request a Call
             </Link>
             <button
               onClick={() => setOpen(!open)}
@@ -124,14 +132,14 @@ export function Nav() {
               onClick={() => setOpen(false)}
             >
               <Sparkles size={15} className="text-gemini-blue" />
-              <span className="text-transparent bg-clip-text bg-gemini-gradient">Free Audit</span>
+              <span className="text-transparent bg-clip-text bg-gemini-gradient">Free Estimate</span>
             </Link>
             <Link
               to="/book"
               className="block mt-2 px-4 py-2.5 bg-gemini-gradient text-white rounded-xl text-center font-semibold"
               onClick={() => setOpen(false)}
             >
-              Book a Call
+              Request a Call
             </Link>
             {user ? (
               <>
@@ -142,6 +150,15 @@ export function Nav() {
                     onClick={() => setOpen(false)}
                   >
                     Dashboard
+                  </Link>
+                )}
+                {user.typ === "client" && (
+                  <Link
+                    to="/client"
+                    className="block px-4 py-2.5 text-slate-400 hover:text-white text-center transition-colors"
+                    onClick={() => setOpen(false)}
+                  >
+                    Client access
                   </Link>
                 )}
                 <button

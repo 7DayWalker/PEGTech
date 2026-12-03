@@ -1,61 +1,51 @@
-# PEGTech — Client Services Agency Platform
+# PEGTech — Client Services Platform
 
-A full-stack web app for delivering web applications, AI solutions, and tech services to clients. Built with FastAPI + SQLAlchemy 2.x + PostgreSQL (backend) and React + TypeScript + Vite (frontend).
+A full-stack PEGTech platform with a React/TypeScript/Vite website and a FastAPI backend using SQLAlchemy and PostgreSQL (SQLite is available for local development).
 
-## Architecture
+## Repository layout
 
-```
-pegtech/
-  api/
-    app/
-      main.py          — FastAPI entrypoint, CORS, health, SPA serving
-      config.py        — Env-based settings
-      db.py            — SQLAlchemy engine + session (PostgreSQL + SQLite fallback)
-      models.py        — SQLAlchemy 2.x ORM models
-      schemas.py       — Pydantic v2 request/response schemas
-      security.py      — PBKDF2 password hashing, JWT create/verify
-      security_routes.py — /api/auth/login, /whoami, /logout (HttpOnly cookies)
-      deps.py          — JWT auth deps (staff/client roles)
-      ratelimit.py     — Token bucket rate limiting
-      services.py      — Pure domain logic (audit, booking, AI helpers)
-      services/ai.py   — LLM-powered AI features
-      routers/         — admin, clients, projects, leads, campaigns, bookings, audit, careers, chat, enquiries, public
-      seed.py          — Demo data seeding
-  site/
-    src/
-      pages/           — Home, Services, Book, Audit, Careers, SignIn, ClientPortal, AdminPortal
-      components/      — Nav, Footer, Modal, ThemeToggle, ChatWidget
-      lib/             — api, content, ai, Toast, hooks
+```text
+api/
+  app/                 FastAPI application, models, services, auth, and integrations
+  migrations/          Alembic baseline and versioned schema changes
+  tests/               API, security, intake, outbox, and migration tests
   Dockerfile
   railway.toml
+site/
+  src/                 React pages, components, and client libraries
+  public/              Static SEO and social-sharing assets
+  scripts/             Route metadata prerender and verification
+Dockerfile             Full-stack image: builds the site and serves it with FastAPI
+.github/workflows/     CI for API tests, migrations, and frontend build
 ```
 
-## AI Features
+## Website and platform flows
 
-- **AI CSR** — First-response agent before human joins (`/api/chat/csr`)
-- **AI Email Drafting** — Personalized outreach emails (`/api/ai/email/draft`)
-- **AI Call Summarization** — Transcript → summary + action items + sentiment (`/api/ai/call/summarize`)
-- **AI Lead Scoring** — 0-100 scoring with tier and channel recommendation (`/api/ai/lead/score`)
-- **AI Proposal Generation** — Client project proposals (`/api/ai/proposal`)
-- **AI Meeting Assistant** — Action items, decisions, follow-ups (`/api/ai/meeting`)
-- **AI Content Generator** — Blog, social, email, landing page content (`/api/ai/content`)
-- **AI Revenue-Leak Audit** — Prospect ROI calculator (`/api/public/audit`)
+- Contact and careers forms submit to the public API; careers roles come from the backend.
+- Booking requests use the server-configured business timezone and current availability. A requested slot is not a confirmed appointment.
+- Staff can assign enquiries and applications and manually record the first human response in the Intake Inbox.
+- Public chat provides AI-assisted answers and records escalations for possible offline staff follow-up; it does not offer a live human handoff or response-time guarantee.
+- The Revenue-Leak Estimate is a deterministic, range-based calculator—not an AI forecast or a measurement of actual business data.
+- Optional conversion analytics are first-party, consent-based, and subject to a configurable retention window.
 
-## Auth
-
-- JWT in HttpOnly session cookie (`pegtech_session`)
-- Staff + Client roles with route-level guards
-- Origin-guard CSRF protection on mutating requests
-- Rate limiting on POST endpoints
-
-## Deployment
-
-Deploy to Railway with PostgreSQL plugin. Set environment variables from `.env.example`.
+## Local development
 
 ```bash
-# Local development
-cd api && pip install -r requirements.txt
-cd ../site && npm install && npm run dev
-# Backend: uvicorn api.app.main:app --reload
-# Frontend: http://localhost:5173
+cd api
+python -m pip install -r requirements.txt pytest
+PYTHONPATH=. python -m app.migrate
+PYTHONPATH=. uvicorn app.main:app --reload
+
+# In a second shell
+cd site
+npm ci
+npm run dev
 ```
+
+Run backend tests from `api/` with `PYTHONPATH=.`. `npm run build` type-checks and builds the site, then prerenders route metadata; `node scripts/verify-prerender-meta.mjs` validates the generated metadata.
+
+## Migrations and production
+
+Run `python -m app.migrate` before starting the API. The container entrypoints do this automatically, and application startup verifies the schema before serving traffic. For an existing unversioned database, the runner checks table and column names against the frozen baseline before adopting it. Back up the database and rehearse upgrades on a production clone before deployment.
+
+Production startup requires a unique `PEGTECH_JWT_SECRET` (at least 32 characters) and `PEGTECH_ADMIN_PASSWORD` (at least 16 characters). Demo seeding is rejected in production. Set `PEGTECH_BUSINESS_TIME_ZONE` and `PEGTECH_INTAKE_NOTIFICATION_EMAIL` to the intended operational values. If inbound WhatsApp webhooks are enabled with `WHATSAPP_VERIFY_TOKEN`, configure `WHATSAPP_APP_SECRET`; unsigned production webhook payloads are rejected. CI validates API/migration tests and the frontend production build; deployment remains a separate step.

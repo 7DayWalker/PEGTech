@@ -5,10 +5,9 @@
  * Nav always hardcoded "Sign in" regardless of session, and AdminPortal
  * conflated "is the user logged in" with "did this one stats API call
  * succeed," which meant a single hiccup on /api/admin/stats looked exactly
- * like an expired session. This hydrates once from whatever token is
- * already stored (so a page refresh or a brand-new tab restores the
- * session via /api/auth/whoami), and every page reads the same `user`
- * value — so Nav, SignIn, and the dashboard always agree.
+ * like an expired session. This hydrates once from the HttpOnly session
+ * cookie via /api/auth/whoami, and every page reads the same `user` value —
+ * so Nav, SignIn, and the dashboard always agree.
  */
 import {
   createContext,
@@ -18,7 +17,7 @@ import {
   useCallback,
   ReactNode,
 } from "react"
-import { api, setAuthToken, clearAuthToken, hasAuthToken, UNAUTHORIZED_EVENT } from "./api"
+import { api, setAuthToken, clearAuthToken, UNAUTHORIZED_EVENT } from "./api"
 
 export type AuthUser = {
   typ: "staff" | "client"
@@ -32,7 +31,7 @@ type AuthContextType = {
   user: AuthUser | null
   /** True only during the initial session-restore check on first load. */
   initializing: boolean
-  login: (token: string, user: AuthUser) => void
+  login: (token: string | null, user: AuthUser) => void
   logout: () => void
 }
 
@@ -46,11 +45,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
 
     async function hydrate() {
-      if (!hasAuthToken()) {
-        if (!cancelled) setInitializing(false)
-        return
-      }
       try {
+        // The HttpOnly cookie restores production sessions after reload;
+        // no localStorage token is needed to decide whether to probe.
         const res = await api.get("/api/auth/whoami")
         if (!cancelled) {
           if (res.ok) {
@@ -83,8 +80,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const login = useCallback((token: string, userData: AuthUser) => {
-    setAuthToken(token)
+  const login = useCallback((token: string | null, userData: AuthUser) => {
+    if (token) setAuthToken(token)
+    else clearAuthToken()
     setUser(userData)
   }, [])
 

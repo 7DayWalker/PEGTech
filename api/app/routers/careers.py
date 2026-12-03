@@ -1,6 +1,8 @@
 """
 Careers routes — staff manage roles and applications.
 """
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from app.db import get_db
@@ -31,14 +33,46 @@ def list_applications(request: Request, db: Session = Depends(get_db), _=Depends
     return db.query(models.Application).all()
 
 
+@router.post("/applications/{app_id}/first-response", response_model=schemas.ApplicationOut)
+def record_application_first_response(
+    app_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    staff: models.AdminUser = Depends(require_staff()),
+):
+    """Record the first human follow-up for an application, without overwriting it."""
+    app_ = db.get(models.Application, app_id)
+    if not app_:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    if app_.first_response_at is None:
+        db.query(models.Application).filter(
+            models.Application.id == app_id,
+            models.Application.first_response_at.is_(None),
+        ).update(
+            {
+                models.Application.first_response_at: datetime.now(timezone.utc).replace(tzinfo=None),
+                models.Application.first_response_by_id: staff.id,
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+        db.refresh(app_)
+    return app_
+
+
 @router.put("/applications/{app_id}", response_model=schemas.ApplicationOut)
-def update_application(app_id: int, payload: dict, request: Request,
+def update_application(app_id: int, payload: schemas.ApplicationStatusUpdate, request: Request,
                        db: Session = Depends(get_db), _=Depends(require_staff())):
     app_ = db.get(models.Application, app_id)
     if not app_:
         raise HTTPException(status_code=404, detail="Application not found.")
-    for k, v in payload.items():
-        setattr(app_, k, v)
+    app_.status = payload.status
+    if "reviewer_id" in payload.model_fields_set:
+        if payload.reviewer_id is not None:
+            reviewer = db.get(models.AdminUser, payload.reviewer_id)
+            if not reviewer or not reviewer.is_active:
+                raise HTTPException(status_code=400, detail="Choose an active staff member.")
+        app_.reviewer_id = payload.reviewer_id
     db.commit()
     db.refresh(app_)
     return app_

@@ -11,15 +11,16 @@ export function DataDeletion() {
       <GlowBackground />
       <Container className="relative max-w-3xl">
         <h1 className="text-3xl sm:text-4xl font-bold text-white mb-2">Data Deletion Instructions</h1>
-        <p className="text-sm text-slate-500 mb-10">Last updated: {new Date().toLocaleDateString("en-GB", { year: "numeric", month: "long", day: "numeric" })}</p>
+        <p className="text-sm text-slate-500 mb-10">Last updated: 26 October 2026</p>
 
         <div className="prose prose-invert prose-slate max-w-none space-y-8 text-slate-300">
           <section>
             <p>
-              If you'd like us to delete the personal information we hold about you — including
-              any messages, contact details, or lead/client records collected through our
-              website, email, or WhatsApp Business communication — you can request this at any
-              time.
+              If you would like us to review personal information linked to you for deletion —
+              including contact details, enquiries, booking requests, job applications, Revenue-Leak
+              Estimate reports (including any optional email), Google Calendar invite records, lead
+              or client records, and messages handled through our website, email, or WhatsApp
+              Business communication — you can submit a request at any time.
             </p>
           </section>
 
@@ -34,9 +35,10 @@ export function DataDeletion() {
               </li>
               <li>Include the email address or phone number associated with your enquiry, so we can locate your records.</li>
               <li>
-                We will confirm your request and delete your personal information from our
-                systems within 30 days, except where we're required to retain certain records
-                for legal, accounting, or security purposes.
+                After verifying your request and locating the relevant records, we will review
+                it under applicable data-protection requirements and explain the next steps.
+                Some information may need to be retained for legal, accounting, security, or
+                ongoing-service reasons. We do not promise a fixed deletion timeframe here.
               </li>
             </ol>
           </section>
@@ -44,10 +46,12 @@ export function DataDeletion() {
           <section>
             <h2 className="text-xl font-semibold text-white mb-2">What gets deleted</h2>
             <p>
-              Your name, contact details, message history, and any lead or client record tied
-              to you. If you're an active client with an ongoing project, we'll discuss with
-              you what can be deleted immediately versus what we need to retain until the
-              engagement concludes.
+              We will identify personal information associated with your enquiry, booking,
+              application, or client relationship and assess what can be deleted. Information
+              that must be retained for a legal, accounting, security, or active-service reason
+              may be kept for that purpose. Copies held by independent providers or protected
+              backups may follow their own retention periods; we will explain any limits we
+              identify when handling your request.
             </p>
           </section>
         </div>

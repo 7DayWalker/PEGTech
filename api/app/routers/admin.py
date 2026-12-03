@@ -2,9 +2,10 @@
 Admin routes — staff-only management.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Request, UploadFile, File
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 from app.db import get_db, SessionLocal
 from app import models
@@ -19,7 +20,11 @@ from app import dashboard_query
 from app.phone_utils import phones_match
 from app.briefing import build_briefing
 from app.rate_limit import check_rate_limit
-from app.config import DASHBOARD_QUERY_RATE_LIMIT_MAX, DASHBOARD_QUERY_RATE_LIMIT_WINDOW_SECONDS
+from app.config import (
+    DASHBOARD_QUERY_RATE_LIMIT_MAX,
+    DASHBOARD_QUERY_RATE_LIMIT_WINDOW_SECONDS,
+    SITE_ANALYTICS_RETENTION_DAYS,
+)
 from app.whatsapp_window import is_within_whatsapp_service_window
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -51,6 +56,68 @@ def admin_stats(request: Request, db: Session = Depends(get_db), _=Depends(requi
         "pending_escalations": db.query(models.Escalation).filter_by(status="queued").count(),
         "total_audits": db.query(models.AuditReport).count(),
         "total_users": db.query(models.AdminUser).count() + db.query(models.ClientUser).count(),
+    }
+
+
+@router.get("/analytics/conversions")
+def conversion_analytics(request: Request, db: Session = Depends(get_db), _=Depends(require_staff())):
+    """Return aggregated opt-in website funnel counts, never raw visitor events."""
+    from app.conversion_analytics import delete_expired_events
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cutoff = now - timedelta(days=SITE_ANALYTICS_RETENTION_DAYS)
+    delete_expired_events(db, now=now)
+    db.commit()
+
+    rows = (
+        db.query(
+            models.SiteConversionEvent.event_name,
+            func.count(models.SiteConversionEvent.id),
+            func.count(func.distinct(models.SiteConversionEvent.session_hash)),
+        )
+        .filter(models.SiteConversionEvent.created_at >= cutoff)
+        .group_by(models.SiteConversionEvent.event_name)
+        .all()
+    )
+    counts = {name: {"events": int(events), "sessions": int(sessions)} for name, events, sessions in rows}
+    for event_name in (
+        "service_cta_click",
+        "contact_page_view",
+        "booking_page_view",
+        "contact_success",
+        "booking_success",
+    ):
+        counts.setdefault(event_name, {"events": 0, "sessions": 0})
+
+    by_session = (
+        db.query(
+            models.SiteConversionEvent.session_hash.label("session_hash"),
+            func.max(case((models.SiteConversionEvent.event_name == "service_cta_click", 1), else_=0)).label("started"),
+            func.max(case((models.SiteConversionEvent.event_name.in_(("contact_success", "booking_success")), 1), else_=0)).label("converted"),
+        )
+        .filter(models.SiteConversionEvent.created_at >= cutoff)
+        .group_by(models.SiteConversionEvent.session_hash)
+        .subquery()
+    )
+    cta_sessions = db.query(func.count()).select_from(by_session).filter(by_session.c.started == 1).scalar() or 0
+    converted_sessions = (
+        db.query(func.count())
+        .select_from(by_session)
+        .filter(by_session.c.started == 1, by_session.c.converted == 1)
+        .scalar()
+        or 0
+    )
+    rate = round(converted_sessions * 100 / cta_sessions, 1) if cta_sessions else 0.0
+
+    return {
+        "retention_days": SITE_ANALYTICS_RETENTION_DAYS,
+        "since": cutoff.isoformat(),
+        "events": counts,
+        "funnel": {
+            "service_cta_sessions": int(cta_sessions),
+            "converted_sessions": int(converted_sessions),
+            "conversion_rate_percent": rate,
+        },
     }
 
 

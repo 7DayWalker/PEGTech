@@ -1,0 +1,75 @@
+{
+  "/": {
+    "title": "PEGTech — Web Apps, AI & Digital Services for Modern Businesses",
+    "description": "Web applications, mobile apps, AI solutions, and digital marketing for growing businesses. Explore PEGTech services and work."
+  },
+  "/services": {
+    "title": "Services — PEGTech",
+    "description": "Explore PEGTech's web, mobile, AI, marketing, design, and technology consulting services for growing businesses."
+  },
+  "/work": {
+    "title": "Our Work — PEGTech",
+    "description": "Browse selected PEGTech web, product, and brand projects, with live links where available."
+  },
+  "/about": {
+    "title": "About — PEGTech",
+    "description": "Learn about PEGTech, our approach, and how we help businesses build practical digital products."
+  },
+  "/contact": {
+    "title": "Contact — PEGTech",
+    "description": "Tell PEGTech about your project and request a conversation with the team."
+  },
+  "/faq": {
+    "title": "FAQ — PEGTech",
+    "description": "Answers to common questions about PEGTech services, pricing, timelines, and support."
+  },
+  "/blog": {
+    "title": "Insights — PEGTech",
+    "description": "PEGTech's Insights page has no published articles yet. Explore selected work or contact the team."
+  },
+  "/book": {
+    "title": "Request a Call — PEGTech",
+    "description": "Request a discovery call with PEGTech and choose a preferred time in the business timezone shown on the form."
+  },
+  "/audit": {
+    "title": "Revenue-Leak Estimate — PEGTech",
+    "description": "Get a directional, USD estimate based on lead volume, response time, pipeline, and average deal size."
+  },
+  "/careers": {
+    "title": "Careers — PEGTech",
+    "description": "View current PEGTech openings and submit an application for an active role."
+  },
+  "/privacy": {
+    "title": "Privacy Policy — PEGTech",
+    "description": "Read PEGTech's privacy policy and information about how submitted data is handled."
+  },
+  "/terms": {
+    "title": "Terms of Service — PEGTech",
+    "description": "Review the terms that apply to PEGTech services and website use."
+  },
+  "/data-deletion": {
+    "title": "Data Deletion — PEGTech",
+    "description": "Request deletion of personal information held by PEGTech."
+  },
+  "/signin": {
+    "title": "Sign in — PEGTech",
+    "description": "Sign in to your PEGTech staff or client account.",
+    "noIndex": true
+  },
+  "/client": {
+    "title": "Client Access — PEGTech",
+    "description": "Information for PEGTech client accounts.",
+    "noIndex": true
+  },
+  "/admin": {
+    "title": "Admin Portal — PEGTech",
+    "description": "PEGTech staff sign-in area.",
+    "noIndex": true
+  },
+  "/admin/clients": { "title": "Clients — PEGTech Admin", "description": "PEGTech staff client management.", "noIndex": true },
+  "/admin/projects": { "title": "Projects — PEGTech Admin", "description": "PEGTech staff project management.", "noIndex": true },
+  "/admin/leads": { "title": "Leads — PEGTech Admin", "description": "PEGTech staff lead management.", "noIndex": true },
+  "/admin/audits": { "title": "Audit Reports — PEGTech Admin", "description": "PEGTech internal estimate reports.", "noIndex": true },
+  "/admin/intake": { "title": "Intake Inbox — PEGTech Admin", "description": "PEGTech staff website enquiries and applications.", "noIndex": true },
+  "/admin/escalations": { "title": "Escalations — PEGTech Admin", "description": "PEGTech staff escalation management.", "noIndex": true }
+}

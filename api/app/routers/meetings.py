@@ -79,7 +79,7 @@ def send_meeting_invite(
     db: Session = Depends(get_db), staff=Depends(require_staff()),
 ):
     """Staff-confirmed send: creates (or, in stub mode, simulates) a real
-    Google Calendar event with the lead invited as a guest. Always logs a
+    Google Calendar event with the lead invited as an attendee. Always logs a
     MeetingInvite row reflecting what actually happened — including stub
     and failure outcomes — never only the happy path."""
     lead = db.get(models.Lead, lead_id)

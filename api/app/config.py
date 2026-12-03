@@ -3,6 +3,7 @@ PEGTech configuration — all settings from environment variables.
 """
 import os
 import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Per-process build tag: bumps on every restart
 APP_BUILD = os.getenv("PEGTECH_BUILD", str(int(time.time())))
@@ -18,9 +19,11 @@ JWT_TTL_MINUTES = int(os.getenv("PEGTECH_JWT_TTL_MINUTES", "720"))
 # Admin / staff defaults
 ADMIN_EMAIL = os.getenv("PEGTECH_ADMIN_EMAIL", "admin@pegtech.co")
 ADMIN_PASSWORD = os.getenv("PEGTECH_ADMIN_PASSWORD", "demo-admin-please-change")
+INTAKE_NOTIFICATION_EMAIL = os.getenv("PEGTECH_INTAKE_NOTIFICATION_EMAIL", ADMIN_EMAIL)
+BUSINESS_TIME_ZONE = os.getenv("PEGTECH_BUSINESS_TIME_ZONE", "Africa/Lagos")
 
 # Email (Resend or SMTP)
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")  # empty = email disabled, logged only
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")  # empty disables email; public intake alerts stay queued
 PEGTECH_EMAIL_FROM = os.getenv("PEGTECH_EMAIL_FROM", "PEGTech <noreply@pegtech.co>")
 
 # WhatsApp (Meta Graph API)
@@ -28,11 +31,9 @@ WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
 WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
 # Inbound webhook: WHATSAPP_VERIFY_TOKEN must match the "Verify token" you
 # set in Meta App Dashboard -> WhatsApp -> Configuration -> Webhook.
-# WHATSAPP_APP_SECRET is the app's "App Secret" (Basic Settings) used to
-# verify the X-Hub-Signature-256 header on every inbound webhook POST, so
-# nobody but Meta can inject fake messages. Signature check is skipped
-# (logged as a warning) if left empty, so the webhook still works while
-# you're first wiring it up.
+# WHATSAPP_APP_SECRET is the app's "App Secret" (Basic Settings), used to
+# verify X-Hub-Signature-256 on inbound webhook POSTs. Production refuses
+# to process a webhook without it; local development may omit it for tests.
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
 WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
 
@@ -126,11 +127,19 @@ DASHBOARD_QUERY_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("DASHBOARD_QUERY_RATE_
 TURNSTILE_SECRET = os.getenv("TURNSTILE_SECRET", "")
 
 # CORS
-ALLOWED_ORIGINS = [o for o in os.getenv("PEGTECH_ALLOWED_ORIGINS", "").split(",") if o]
+ALLOWED_ORIGINS = [
+    origin for raw_origin in os.getenv("PEGTECH_ALLOWED_ORIGINS", "").split(",")
+    if (origin := raw_origin.strip().rstrip("/"))
+]
 
 # Business config
 BUSINESS_DAYS = [0, 1, 2, 3, 4]  # Mon–Fri
 SLOTS = ["09:00", "10:30", "12:00", "13:30", "15:00", "16:30"]
+
+# Conversion analytics. Events are opt-in, first-party, and exclude names, email,
+# phone numbers, referrers, and IP addresses; records are pruned after this window.
+SITE_ANALYTICS_RETENTION_DAYS = int(os.getenv("SITE_ANALYTICS_RETENTION_DAYS", "30"))
+NOTIFICATION_AUDIT_RETENTION_DAYS = int(os.getenv("NOTIFICATION_AUDIT_RETENTION_DAYS", "90"))
 
 # Compliance
 POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", "")
@@ -149,3 +158,35 @@ GOOGLE_CALENDAR_CLIENT_ID = os.getenv("GOOGLE_CALENDAR_CLIENT_ID", "")
 GOOGLE_CALENDAR_CLIENT_SECRET = os.getenv("GOOGLE_CALENDAR_CLIENT_SECRET", "")
 GOOGLE_CALENDAR_REFRESH_TOKEN = os.getenv("GOOGLE_CALENDAR_REFRESH_TOKEN", "")
 GOOGLE_CALENDAR_DEFAULT_DURATION_MINUTES = int(os.getenv("GOOGLE_CALENDAR_DEFAULT_DURATION_MINUTES", "15"))
+
+
+def is_production_environment() -> bool:
+    """Return whether this process is explicitly configured for production."""
+    app_env = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).strip().lower()
+    railway_env = os.getenv("RAILWAY_ENVIRONMENT", os.getenv("RAILWAY_ENVIRONMENT_NAME", "")).strip().lower()
+    return app_env in {"production", "prod"} or railway_env in {"production", "prod"}
+
+
+def validate_runtime_config() -> None:
+    """Fail closed on unsafe production defaults and invalid business timezone."""
+    try:
+        ZoneInfo(BUSINESS_TIME_ZONE)
+    except ZoneInfoNotFoundError as exc:
+        raise RuntimeError(f"Unknown PEGTECH_BUSINESS_TIME_ZONE: {BUSINESS_TIME_ZONE}") from exc
+
+    if not 1 <= SITE_ANALYTICS_RETENTION_DAYS <= 365:
+        raise RuntimeError("SITE_ANALYTICS_RETENTION_DAYS must be between 1 and 365.")
+    if not 1 <= NOTIFICATION_AUDIT_RETENTION_DAYS <= 365:
+        raise RuntimeError("NOTIFICATION_AUDIT_RETENTION_DAYS must be between 1 and 365.")
+
+    if not is_production_environment():
+        return
+
+    if JWT_SECRET == "dev-only-secret-change-in-production" or len(JWT_SECRET) < 32:
+        raise RuntimeError("Production requires PEGTECH_JWT_SECRET to be a unique secret of at least 32 characters.")
+    if ADMIN_PASSWORD == "demo-admin-please-change" or len(ADMIN_PASSWORD) < 16:
+        raise RuntimeError("Production requires PEGTECH_ADMIN_PASSWORD to be a unique password of at least 16 characters.")
+    if os.getenv("PEGTECH_SEED_ON_EMPTY", "") == "1":
+        raise RuntimeError("PEGTECH_SEED_ON_EMPTY must not be enabled in production.")
+    if WHATSAPP_VERIFY_TOKEN and not WHATSAPP_APP_SECRET:
+        raise RuntimeError("Production WhatsApp webhooks require WHATSAPP_APP_SECRET when WHATSAPP_VERIFY_TOKEN is configured.")

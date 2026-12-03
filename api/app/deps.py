@@ -23,14 +23,11 @@ def _candidates(request: Request) -> list[str]:
     cookie = request.cookies.get("pegtech_session")
     if cookie:
         out.append(cookie)
-    q = request.query_params.get("access_token")
-    if q:
-        out.append(q)
     return out
 
 
 def _payload(request: Request) -> dict:
-    """Validate the first usable credential: header, cookie, or query param."""
+    """Validate the first usable credential: custom header, bearer token, or cookie."""
     for token in _candidates(request):
         try:
             return decode_token(token)
@@ -49,8 +46,8 @@ def require_staff(*roles: str):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff sign-in required.")
         email = payload.get("sub")
         user = db.query(models.AdminUser).filter_by(email=email).first()
-        if not user:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown account.")
+        if not user or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Staff account is inactive or unknown.")
         if roles and user.role not in roles:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your role does not include this area.")
         return user
@@ -58,12 +55,15 @@ def require_staff(*roles: str):
 
 
 def require_admin(request: Request, db: Session = Depends(get_db)) -> models.AdminUser:
+    """Require an active owner account for owner-level management routes."""
     payload = _payload(request)
     if payload.get("typ") != "staff":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff sign-in required.")
     user = db.query(models.AdminUser).filter_by(email=payload.get("sub")).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown account.")
+    if not user or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Staff account is inactive or unknown.")
+    if user.role != "owner":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Owner access required.")
     return user
 
 

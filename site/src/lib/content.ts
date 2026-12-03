@@ -101,27 +101,32 @@ export interface AiInteractionOut {
 export const SERVICES = [
   {
     name: "Web Development",
-    description: "Custom websites and web applications built for performance and scale.",
+    description: "Websites and web applications scoped around product and business requirements.",
     icon: "globe",
   },
   {
+    name: "Mobile Apps",
+    description: "Mobile applications scoped around customer-facing or internal workflows.",
+    icon: "smartphone",
+  },
+  {
     name: "AI Solutions",
-    description: "AI agents, automation, and machine learning tailored to your business.",
+    description: "AI features and automations considered for your workflows, data, and project scope.",
     icon: "cpu",
   },
   {
     name: "Digital Marketing",
-    description: "SEO, content strategy, and campaign management that drives growth.",
+    description: "SEO, content strategy, and campaign support with goals agreed for each engagement.",
     icon: "megaphone",
   },
   {
     name: "Brand & Design",
-    description: "Visual identity and UI/UX design that resonates with your audience.",
+    description: "Visual identity and UI/UX design aligned with your product and brand direction.",
     icon: "palette",
   },
   {
     name: "Tech Consulting",
-    description: "Technology strategy, architecture review, and fractional CTO support.",
+    description: "Technology strategy and architecture review scoped to your organization's needs.",
     icon: "headset",
   },
 ]
@@ -130,18 +135,18 @@ export const SERVICES = [
 export const FAQS = [
   {
     q: "What services does PEGTech offer?",
-    a: "We build web applications, AI solutions, digital marketing campaigns, brand identities, and provide tech consulting.",
+    a: "PEGTech works on web applications, mobile apps, AI solutions, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement.",
   },
   {
     q: "How long does a typical project take?",
-    a: "Most projects range from 4 to 12 weeks depending on scope and complexity.",
+    a: "Timelines depend on scope, complexity, and project requirements. We outline a proposed schedule in the project proposal after discussing the work.",
   },
   {
     q: "Do you work with startups?",
-    a: "Yes! We love working with early-stage companies to build their digital foundations.",
+    a: "We can discuss projects with startups, from early product planning through implementation. Scope and fit depend on your goals and requirements.",
   },
   {
     q: "What is your pricing model?",
-    a: "Project-based pricing with clear milestones. We also offer retainer options for ongoing support.",
+    a: "Fees depend on the agreed scope. The written proposal or agreement sets out fees, payment milestones, and any ongoing support for that engagement.",
   },
 ]

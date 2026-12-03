@@ -9,6 +9,7 @@ import { Card } from "../components/Card";
 import { Container } from "../components/Section";
 import { Badge } from "../components/Badge";
 import { GlowBackground } from "../components/GlowBackground";
+import { WebsiteConversions } from "../components/WebsiteConversions";
 import { Users, Folder, Mail, BarChart3, AlertTriangle, RefreshCw, Sparkles, Flame, Eye, MessageCircle, Siren, TrendingUp, Bot, Send } from "lucide-react";
 
 const DASHBOARD_QUERY_EXAMPLES = [
@@ -188,9 +189,14 @@ export function AdminPortal() {
               </h1>
               <p className="text-gray-400">Manage your agency operations</p>
             </div>
-            <Link to="/admin/clients" className="btn-primary text-xs px-3 py-1.5">
-              + New Client
-            </Link>
+            <div className="flex items-center gap-2">
+              <Link to="/admin/intake" className="btn-outline text-xs px-3 py-1.5">
+                <Mail size={14} /> Intake Inbox
+              </Link>
+              <Link to="/admin/clients" className="btn-primary text-xs px-3 py-1.5">
+                + New Client
+              </Link>
+            </div>
           </div>
 
           {/* Stats cards — each one is now a direct link into the section
@@ -254,6 +260,8 @@ export function AdminPortal() {
               </Link>
             ))}
           </div>
+
+          <WebsiteConversions />
 
           {/* Daily Briefing — "what needs attention today". Moved ahead of
               the Ask-your-dashboard/Top-Priority-Leads row below: it's the

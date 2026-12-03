@@ -1,23 +1,45 @@
 """
-Public routes: home data, services, booking, audit, enquiries, careers, faqs.
+Public routes: services, booking, audit, enquiries, careers, and FAQs.
 """
 import json
+import logging
 import uuid
-from datetime import date as d
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from app.db import get_db
-from app import models
-from app import schemas
-from app.services import compute_audit, availability, slot_is_supported, flag_answer
+from hashlib import sha256
+from datetime import date as Date, datetime, time
+from zoneinfo import ZoneInfo
 
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import config, models, schemas
+from app.db import get_db
+from app.notification_outbox import attempt_email_notification, queue_email
+from app.services import availability, compute_audit, flag_answer, slot_is_supported
+
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/public", tags=["public"])
+BUSINESS_TZ = ZoneInfo(config.BUSINESS_TIME_ZONE)
+
+
+def _attempt_queued_notification(notification_id: int, kind: str) -> dict:
+    """Try immediate delivery without making intake success depend on email."""
+    try:
+        return attempt_email_notification(notification_id)
+    except Exception:
+        logger.exception(
+            "%s email notification %s remains queued after an unexpected delivery error",
+            kind,
+            notification_id,
+        )
+        return {"status": "queued"}
 
 
 @router.get("/services")
 def list_services():
     return [
         {"name": "Web Development", "description": "Custom websites and web applications", "icon": "globe"},
+        {"name": "Mobile Apps", "description": "Mobile applications scoped to customer and business workflows", "icon": "smartphone"},
         {"name": "AI Solutions", "description": "AI agents, automation, and machine learning", "icon": "cpu"},
         {"name": "Digital Marketing", "description": "SEO, content, and campaign management", "icon": "megaphone"},
         {"name": "Brand & Design", "description": "Visual identity and UI/UX design", "icon": "palette"},
@@ -28,6 +50,22 @@ def list_services():
 @router.get("/faqs")
 def list_faqs(db: Session = Depends(get_db)):
     return db.query(models.Faq).order_by(models.Faq.sort).all()
+
+
+@router.post("/analytics/events", status_code=202)
+def record_conversion_event(payload: schemas.SiteConversionEventIn, db: Session = Depends(get_db)):
+    """Store only consented funnel events with a one-way session identifier."""
+    from app.conversion_analytics import delete_expired_events
+
+    delete_expired_events(db)
+    session_hash = sha256(str(payload.session_id).encode("utf-8")).hexdigest()
+    db.add(models.SiteConversionEvent(
+        event_name=payload.event_name,
+        session_hash=session_hash,
+        path=payload.path,
+    ))
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/audit", response_model=schemas.AuditOut)
@@ -51,65 +89,140 @@ def run_audit(payload: schemas.AuditIn, db: Session = Depends(get_db)):
 def create_enquiry(payload: schemas.EnquiryIn, db: Session = Depends(get_db)):
     enquiry = models.Enquiry(**payload.model_dump())
     db.add(enquiry)
+    db.flush()
+    notification_id = queue_email(
+        db,
+        "enquiry_owner",
+        enquiry.id,
+        config.INTAKE_NOTIFICATION_EMAIL,
+    )
     db.commit()
     db.refresh(enquiry)
+
+    _attempt_queued_notification(notification_id, "enquiry")
     return {"ok": True, "id": enquiry.id}
 
 
 @router.post("/bookings")
 def create_booking(payload: schemas.BookingCreate, db: Session = Depends(get_db)):
+    now = datetime.now(BUSINESS_TZ)
     if not slot_is_supported(payload.day, payload.slot):
-        raise HTTPException(status_code=400, detail="Slot not available.")
+        raise HTTPException(status_code=400, detail="That date or time is not available.")
+    if payload.day < now.date():
+        raise HTTPException(status_code=400, detail="Choose today or a future date.")
+    if payload.day == now.date():
+        requested_time = datetime.combine(payload.day, time.fromisoformat(payload.slot), BUSINESS_TZ)
+        if requested_time <= now:
+            raise HTTPException(status_code=400, detail="That time has already passed. Choose another slot.")
+
     existing = db.query(models.Booking).filter_by(day=payload.day, slot=payload.slot).first()
     if existing:
         raise HTTPException(status_code=409, detail="Slot already booked.")
+
     ref = "PC" + uuid.uuid4().hex[:8].upper()
-    booking = models.Booking(**payload.model_dump(), ref=ref)
+    booking_data = payload.model_dump()
+    # Slots are offered in the configured business timezone, so persist that
+    # authoritative zone rather than trusting a caller-supplied hint.
+    booking_data["timezone_hint"] = config.BUSINESS_TIME_ZONE
+    booking = models.Booking(**booking_data, ref=ref)
     db.add(booking)
-    db.commit()
+    try:
+        db.flush()
+        customer_notification_id = queue_email(
+            db,
+            "booking_customer",
+            booking.id,
+            str(payload.email),
+        )
+        owner_notification_id = queue_email(
+            db,
+            "booking_owner",
+            booking.id,
+            config.INTAKE_NOTIFICATION_EMAIL,
+        )
+        db.commit()
+    except IntegrityError:
+        # The unique database constraint is the final guard against two
+        # visitors claiming the same slot at the same time.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Slot was just taken. Please choose another time.")
     db.refresh(booking)
-    return booking
+
+    customer_result = _attempt_queued_notification(customer_notification_id, "booking confirmation")
+    _attempt_queued_notification(owner_notification_id, "booking notification")
+    return {
+        "id": booking.id,
+        "ref": booking.ref,
+        "timezone_hint": booking.timezone_hint,
+        # Resend accepting the request is not proof that the recipient's inbox received it.
+        "request_receipt_email_accepted": customer_result.get("status") == "sent",
+    }
+
+
+@router.get("/bookings/settings")
+def booking_settings():
+    """Expose the server-authoritative business timezone for booking UI."""
+    now = datetime.now(BUSINESS_TZ)
+    abbreviation = now.tzname() or config.BUSINESS_TIME_ZONE
+    return {
+        "timezone": config.BUSINESS_TIME_ZONE,
+        "timezone_label": f"{config.BUSINESS_TIME_ZONE} ({abbreviation})",
+        "today": now.date().isoformat(),
+    }
 
 
 @router.get("/bookings/availability")
-def booking_availability(day: str, db: Session = Depends(get_db)):
-    target = d.fromisoformat(day)
+def booking_availability(day: Date, db: Session = Depends(get_db)):
+    target = day
+    today = datetime.now(BUSINESS_TZ).date()
+    if target < today:
+        raise HTTPException(status_code=400, detail="Choose today or a future date.")
+
     open_slots = availability(target)
-    # `availability()` returns the full static SLOTS list for every
-    # business day — it has no notion of what's already booked. Filter
-    # those out here, in one query across the whole window, so the
-    # response actually reflects real availability (this previously let a
-    # visitor pick an already-taken slot and only discover the conflict on
-    # submit, via the 409 below).
-    window_start = d.fromisoformat(min(open_slots))
-    window_end = d.fromisoformat(max(open_slots))
+    target_key = target.isoformat()
+    # A weekend is a valid date to ask about, but has no business slots.
+    if target_key not in open_slots:
+        return {target_key: []}
+
     rows = (
         db.query(models.Booking.day, models.Booking.slot)
-        .filter(models.Booking.day >= window_start, models.Booking.day <= window_end)
+        .filter(models.Booking.day == target)
         .all()
     )
-    booked: dict[str, set[str]] = {}
-    for booked_day, booked_slot in rows:
-        booked.setdefault(booked_day.isoformat(), set()).add(booked_slot)
-    return {
-        day_str: [slot for slot in slots if slot not in booked.get(day_str, set())]
-        for day_str, slots in open_slots.items()
-    }
+    booked = {slot for _booked_day, slot in rows}
+    slots = [slot for slot in open_slots[target_key] if slot not in booked]
+
+    now = datetime.now(BUSINESS_TZ)
+    if target == today:
+        slots = [
+            slot for slot in slots
+            if datetime.combine(target, time.fromisoformat(slot), BUSINESS_TZ) > now
+        ]
+    return {target_key: slots}
 
 
 @router.get("/careers/roles")
 def list_career_roles(db: Session = Depends(get_db)):
-    return db.query(models.CareerRole).filter_by(active=True).all()
+    return db.query(models.CareerRole).filter_by(active=True).order_by(models.CareerRole.id).all()
 
 
 @router.post("/careers/apply")
 def apply_career(payload: schemas.ApplicationCreate, db: Session = Depends(get_db)):
     role = db.get(models.CareerRole, payload.role_id)
     if not role or not role.active:
-        raise HTTPException(status_code=404, detail="Role not found.")
+        raise HTTPException(status_code=404, detail="Role not found or no longer open.")
     flags = flag_answer(payload.experience)
     app_ = models.Application(**payload.model_dump(), flags=json.dumps(flags))
     db.add(app_)
+    db.flush()
+    notification_id = queue_email(
+        db,
+        "career_application_owner",
+        app_.id,
+        config.INTAKE_NOTIFICATION_EMAIL,
+    )
     db.commit()
     db.refresh(app_)
-    return {"ok": True, "id": app_.id, "flags": flags}
+
+    _attempt_queued_notification(notification_id, "career application")
+    return {"ok": True, "id": app_.id}

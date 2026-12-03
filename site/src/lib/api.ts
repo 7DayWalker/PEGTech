@@ -1,79 +1,35 @@
 /**
  * API client for PEGTech frontend.
  *
- * Auth token storage, in order of reliability:
- *  1. An in-memory module variable — a plain JS variable has no dependency
- *     on browser storage/cookie permissions at all. It survives for as
- *     long as this JS execution context is alive, which covers the normal
- *     SPA flow (login -> client-side route change to /admin, no full page
- *     reload). This is the PRIMARY store and what the app actually relies
- *     on inside a sandboxed/third-party preview iframe.
- *  2. localStorage — a best-effort secondary store so a hard page reload
- *     (typing the URL, hitting refresh) still restores the session when
- *     storage access is actually available (real browsers, production).
- *     In a sandboxed iframe with an opaque origin (no `allow-same-origin`),
- *     *all* storage AND cookies are unavailable or silently no-op — that's
- *     exactly the scenario the in-memory variable above is there to cover.
- *  3. HttpOnly session cookie (set by /api/auth/login) — extra belt & braces
- *    for same-origin production deployments (Railway serves frontend + API
- *    from one origin, so cookies work normally there).
- *
- * Transport: the token is sent as a custom `X-Pegtech-Auth` header (NOT the
- * standard `Authorization` header). Some reverse-proxy layers in front of
- * this app — notably sandboxed live-preview hosting — strip standard
- * `Authorization` and `Cookie` headers from every request outright, before
- * they ever reach this server, regardless of their value. A custom header
- * name is left untouched by that layer, so it's the one actually relied on
- * here; `Authorization` is still sent too as a harmless bonus for plain
- * same-origin production deployments that don't sit behind such a proxy.
+ * Production uses the HttpOnly session cookie; JavaScript does not receive or
+ * persist a bearer token. Non-production previews may return a short-lived
+ * token held in memory only, because their proxy can strip cookies. In that
+ * case it is sent only in the custom preview header, never in a URL or storage.
  */
-const API_BASE = (import.meta as any).env.VITE_API_URL || ""
-const TOKEN_KEY = "pegtech_token"
+export const API_BASE = ((import.meta as any).env.VITE_API_URL || "").replace(/\/+$/, "")
 
-let memoryToken: string | null = (() => {
+// Remove the JavaScript-readable token persisted by older client builds; the
+// current production session is restored only from the HttpOnly cookie.
+if (typeof window !== "undefined") {
   try {
-    return localStorage.getItem(TOKEN_KEY)
+    window.localStorage.removeItem("pegtech_token")
   } catch {
-    return null
+    // Browser storage can be unavailable in sandboxed or privacy-restricted contexts.
   }
-})()
+}
+
+let memoryToken: string | null = null
 
 export function setAuthToken(token: string) {
   memoryToken = token
-  try {
-    localStorage.setItem(TOKEN_KEY, token)
-  } catch {
-    // storage blocked (opaque-origin sandboxed iframe, private mode, etc.) —
-    // the in-memory copy above is what actually keeps the session alive here
-  }
 }
 
 export function clearAuthToken() {
   memoryToken = null
-  try {
-    localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    // ignore
-  }
 }
 
 function getAuthToken(): string | null {
   return memoryToken
-}
-
-export function hasAuthToken(): boolean {
-  return memoryToken !== null
-}
-
-/** Builds a URL for a stored media asset (image/audio/document attached to
- * a WhatsApp message) suitable for direct use in <img>/<audio>/<a> tags,
- * which can't attach a custom Authorization header — the token is passed
- * as a query param instead (the backend's auth dependency supports this
- * exact fallback for that reason). */
-export function mediaUrl(mediaId: number): string {
-  const token = getAuthToken()
-  const qs = token ? `?access_token=${encodeURIComponent(token)}` : ""
-  return `${API_BASE}/api/media/${mediaId}${qs}`
 }
 
 /** Uploads a file as multipart/form-data (e.g. a WhatsApp media attachment).
@@ -86,7 +42,7 @@ export async function uploadFile(path: string, file: File, fields?: Record<strin
   if (fields) {
     for (const [k, v] of Object.entries(fields)) form.append(k, v)
   }
-  const headers: Record<string, string> = token ? { "X-Pegtech-Auth": token, Authorization: `Bearer ${token}` } : {}
+  const headers: Record<string, string> = token ? { "X-Pegtech-Auth": token } : {}
   const res = await fetch(`${API_BASE}${path}`, { method: "POST", body: form, headers, credentials: "include" })
   if (res.status === 401) {
     clearAuthToken()
@@ -109,9 +65,7 @@ async function request(
   const token = getAuthToken()
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(token
-      ? { "X-Pegtech-Auth": token, Authorization: `Bearer ${token}` }
-      : {}),
+    ...(token ? { "X-Pegtech-Auth": token } : {}),
     ...(init?.headers as Record<string, string> || {}),
   }
 

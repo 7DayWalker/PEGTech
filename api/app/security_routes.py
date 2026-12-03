@@ -9,7 +9,7 @@ from app import models
 from app.schemas import LoginIn, Token
 from app.security import verify_password, issue_token
 from app.deps import _payload
-from app.config import JWT_TTL_MINUTES
+from app.config import JWT_TTL_MINUTES, is_production_environment
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 SESSION_COOKIE = "pegtech_session"
@@ -44,10 +44,11 @@ def _session_response(request: Request, payload: dict, token: str) -> JSONRespon
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
     email = payload.email.lower()
     staff = db.query(models.AdminUser).filter_by(email=email).first()
-    if staff and verify_password(payload.password, staff.password_hash):
+    if staff and staff.is_active and verify_password(payload.password, staff.password_hash):
         token = issue_token(staff.email, typ="staff", role=staff.role, name=staff.name or staff.email)
         return _session_response(request, {
-            "access_token": token, "token_type": "bearer",
+            "access_token": None if is_production_environment() else token,
+            "token_type": "bearer",
             "typ": "staff", "role": staff.role, "name": staff.name or staff.email,
         }, token)
     client_user = db.query(models.ClientUser).filter_by(email=email).first()
@@ -56,7 +57,8 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
         token = issue_token(client_user.email, typ="client", role="client",
                             client_id=client_user.client_id, name=client_user.name)
         return _session_response(request, {
-            "access_token": token, "token_type": "bearer",
+            "access_token": None if is_production_environment() else token,
+            "token_type": "bearer",
             "typ": "client", "role": "client",
             "name": client_user.name, "client_id": client_user.client_id,
             "company": client.company if client else "",
@@ -65,13 +67,28 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/whoami")
-def whoami(request: Request):
-    """Server-truth session probe — works off the HttpOnly cookie."""
+def whoami(request: Request, db: Session = Depends(get_db)):
+    """Restore only sessions that still belong to an existing account."""
     p = _payload(request)
-    return {
-        "typ": p.get("typ"), "role": p.get("role"), "name": p.get("name"),
-        "email": p.get("sub"), "client_id": p.get("client_id"),
-    }
+    email = p.get("sub")
+    if p.get("typ") == "staff":
+        staff = db.query(models.AdminUser).filter_by(email=email).first()
+        if not staff or not staff.is_active:
+            raise HTTPException(status_code=401, detail="Staff account is inactive or unknown.")
+        return {
+            "typ": "staff", "role": staff.role,
+            "name": staff.name or staff.email, "email": staff.email,
+            "client_id": None,
+        }
+    if p.get("typ") == "client":
+        client_user = db.query(models.ClientUser).filter_by(email=email).first()
+        if not client_user:
+            raise HTTPException(status_code=401, detail="Client account is unknown.")
+        return {
+            "typ": "client", "role": "client", "name": client_user.name,
+            "email": client_user.email, "client_id": client_user.client_id,
+        }
+    raise HTTPException(status_code=401, detail="Session type is invalid.")
 
 
 @router.post("/logout")

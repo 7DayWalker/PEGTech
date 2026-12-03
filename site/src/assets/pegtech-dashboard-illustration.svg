@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="1024" viewBox="0 0 1536 1024" fill="none">
+  <defs>
+    <linearGradient id="brand" x1="28" y1="32" x2="76" y2="82" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#60A5FA"/><stop offset=".55" stop-color="#8B5CF6"/><stop offset="1" stop-color="#EC4899"/>
+    </linearGradient>
+    <linearGradient id="active" x1="20" y1="0" x2="242" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2563EB"/><stop offset="1" stop-color="#9333EA"/>
+    </linearGradient>
+    <linearGradient id="chartBlue" x1="310" y1="540" x2="680" y2="570" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B82F6"/><stop offset="1" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="chartPink" x1="1030" y1="560" x2="1460" y2="510" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A855F7"/><stop offset="1" stop-color="#EC4899"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#020617" flood-opacity=".38"/>
+    </filter>
+  </defs>
+  <rect width="1536" height="1024" rx="24" fill="#080D15"/>
+  <rect x="0.5" y="0.5" width="1535" height="1023" rx="23.5" stroke="#243041"/>
+
+  <!-- Sidebar -->
+  <rect x="0" y="0" width="268" height="1024" rx="24" fill="#0B111B"/>
+  <path d="M268 0v1024" stroke="#202A39"/>
+  <path d="M34 54l18-32c2-4 8-4 10 0l18 32c2 4-1 9-6 9H40c-5 0-8-5-6-9Z" fill="url(#brand)"/>
+  <path d="M49 57 57 43l8 14" stroke="#F8FAFC" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="94" y="59" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="25" font-weight="700">PEGTech</text>
+  <text x="30" y="119" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="1.8">WORKSPACE</text>
+
+  <rect x="16" y="143" width="236" height="54" rx="13" fill="url(#active)" opacity=".94"/>
+  <rect x="37" y="161" width="17" height="17" rx="3" stroke="#F8FAFC" stroke-width="1.8"/>
+  <path d="M45.5 161v17M37 169.5h17" stroke="#F8FAFC" stroke-width="1.6"/>
+  <text x="70" y="177" fill="#FFFFFF" font-family="Inter,Arial,sans-serif" font-size="15" font-weight="600">Overview</text>
+
+  <g fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="15">
+    <circle cx="45" cy="235" r="10" stroke="#7F8CA0" stroke-width="1.7"/><path d="M40 235h10M45 230v10" stroke="#7F8CA0" stroke-width="1.5"/>
+    <text x="70" y="240">Enquiries</text>
+    <rect x="211" y="223" width="26" height="23" rx="11.5" fill="#1D4ED8"/><text x="219" y="239" fill="#DBEAFE" font-size="11" font-weight="700">08</text>
+    <rect x="36" y="278" width="19" height="16" rx="2" stroke="#7F8CA0" stroke-width="1.7"/><path d="M36 283h19M41 278v-4h9v4" stroke="#7F8CA0" stroke-width="1.5"/>
+    <text x="70" y="292">Bookings</text>
+    <rect x="37" y="326" width="17" height="19" rx="2" stroke="#7F8CA0" stroke-width="1.7"/><path d="M41 332h9M41 337h7" stroke="#7F8CA0" stroke-width="1.5"/>
+    <text x="70" y="341">Applications</text>
+    <path d="M37 389h18v14H37zM41 384h10" stroke="#7F8CA0" stroke-width="1.7" stroke-linejoin="round"/>
+    <text x="70" y="400">Projects</text>
+    <path d="M37 448v-13m7 13v-20m7 20v-9" stroke="#7F8CA0" stroke-width="2" stroke-linecap="round"/>
+    <text x="70" y="448">Reports</text>
+    <circle cx="46" cy="493" r="8" stroke="#7F8CA0" stroke-width="1.7"/><path d="M46 481v4m0 16v4m-12-12h4m16 0h4m-20-8 3 3m10 10 3 3m0-16-3 3m-10 10-3 3" stroke="#7F8CA0" stroke-width="1.5"/>
+    <text x="70" y="498">Settings</text>
+  </g>
+  <path d="M22 930h224" stroke="#202A39"/>
+  <circle cx="52" cy="970" r="19" fill="#1E293B"/>
+  <path d="M43 975c2-6 5-8 9-8s7 2 9 8" stroke="#93C5FD" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="52" cy="960" r="5" fill="#93C5FD"/>
+  <text x="84" y="967" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="600">Staff workspace</text>
+  <text x="84" y="987" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="11">PEGTech team</text>
+
+  <!-- Main workspace -->
+  <text x="310" y="65" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="28" font-weight="700">Intake overview</text>
+  <text x="310" y="94" fill="#94A3B8" font-family="Inter,Arial,sans-serif" font-size="14">A sample view of enquiries, bookings, and applications.</text>
+  <rect x="1278" y="39" width="214" height="46" rx="12" fill="#172033" stroke="#344155"/>
+  <circle cx="1302" cy="62" r="8" stroke="#93A4BA" stroke-width="1.7"/><path d="M1302 57v5l4 2" stroke="#93A4BA" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="1320" y="67" fill="#C7D2E1" font-family="Inter,Arial,sans-serif" font-size="13">Sample workspace</text>
+
+  <rect x="310" y="124" width="1182" height="58" rx="14" fill="#0F1723" stroke="#263244"/>
+  <circle cx="340" cy="153" r="8" stroke="#718096" stroke-width="1.8"/><path d="m346 159 6 6" stroke="#718096" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="365" y="158" fill="#69788D" font-family="Inter,Arial,sans-serif" font-size="14">Search intake records</text>
+  <rect x="1391" y="138" width="79" height="30" rx="8" fill="#141E2D" stroke="#2D394B"/>
+  <text x="1412" y="158" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="12">⌘ K</text>
+
+  <!-- Metric cards -->
+  <g filter="url(#shadow)">
+    <rect x="310" y="207" width="278" height="156" rx="16" fill="#0E1622" stroke="#273448"/>
+    <rect x="606" y="207" width="278" height="156" rx="16" fill="#0E1622" stroke="#273448"/>
+    <rect x="902" y="207" width="278" height="156" rx="16" fill="#0E1622" stroke="#273448"/>
+    <rect x="1198" y="207" width="294" height="156" rx="16" fill="#0E1622" stroke="#273448"/>
+  </g>
+  <rect x="330" y="228" width="38" height="38" rx="11" fill="#1D4ED8" fill-opacity=".24"/><path d="M342 239h14v15h-14zM345 235h8" stroke="#60A5FA" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="382" y="250" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="14">New enquiries</text>
+  <text x="330" y="311" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="36" font-weight="700">08</text>
+  <text x="330" y="340" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Sample count</text>
+
+  <rect x="626" y="228" width="38" height="38" rx="11" fill="#7C3AED" fill-opacity=".23"/><rect x="638" y="237" width="15" height="16" rx="2" stroke="#C4B5FD" stroke-width="1.7"/><path d="M638 242h15M642 233h7" stroke="#C4B5FD" stroke-width="1.6"/>
+  <text x="678" y="250" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="14">Booking requests</text>
+  <text x="626" y="311" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="36" font-weight="700">04</text>
+  <text x="626" y="340" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Sample count</text>
+
+  <rect x="922" y="228" width="38" height="38" rx="11" fill="#DB2777" fill-opacity=".19"/><path d="M941 237v16m-7-13c0-4 3-6 7-6s7 2 7 6-3 6-7 6-7 2-7 6 3 6 7 6 7-2 7-6" stroke="#F9A8D4" stroke-width="1.6" stroke-linecap="round"/>
+  <text x="974" y="250" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="14">Applications</text>
+  <text x="922" y="311" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="36" font-weight="700">03</text>
+  <text x="922" y="340" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Sample count</text>
+
+  <rect x="1218" y="228" width="38" height="38" rx="11" fill="#0891B2" fill-opacity=".19"/><path d="M1229 239h17v13h-17zM1232 243h10m-10 4h7" stroke="#67E8F9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1270" y="250" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="14">Needs follow-up</text>
+  <text x="1218" y="311" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="36" font-weight="700">02</text>
+  <text x="1218" y="340" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Sample count</text>
+
+  <!-- Activity charts -->
+  <rect x="310" y="386" width="565" height="264" rx="16" fill="#0E1622" stroke="#273448"/>
+  <text x="336" y="424" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="16" font-weight="600">Intake activity</text>
+  <text x="336" y="446" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Illustrative trend · sample data</text>
+  <path d="M342 590H842M342 548H842M342 506H842M342 464H842" stroke="#202B3A" stroke-width="1"/>
+  <path d="M354 572c29-31 37-7 61-15s31-37 55-20 37-9 60-4 33 26 57 12 26-40 53-22 33-7 52-4 31-26 53-15 34-11 51-14" stroke="url(#chartBlue)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M354 572c29-31 37-7 61-15s31-37 55-20 37-9 60-4 33 26 57 12 26-40 53-22 33-7 52-4 31-26 53-15 34-11 51-14v92H354Z" fill="#3B82F6" fill-opacity=".07"/>
+  <g fill="#718096" font-family="Inter,Arial,sans-serif" font-size="10"><text x="350" y="622">Mon</text><text x="426" y="622">Tue</text><text x="502" y="622">Wed</text><text x="578" y="622">Thu</text><text x="654" y="622">Fri</text><text x="730" y="622">Sat</text><text x="806" y="622">Sun</text></g>
+
+  <rect x="895" y="386" width="597" height="264" rx="16" fill="#0E1622" stroke="#273448"/>
+  <text x="921" y="424" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="16" font-weight="600">Follow-up status</text>
+  <text x="921" y="446" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Example categories · not live performance data</text>
+  <path d="M928 590H1458M928 548H1458M928 506H1458M928 464H1458" stroke="#202B3A" stroke-width="1"/>
+  <path d="M940 566c26-16 37 1 61-10s28-35 53-24 37-2 57-10 36 19 59 10 30-35 55-23 37-2 55-14 31-6 52-3 34-14 57-11 36-19 55-20" stroke="url(#chartPink)" stroke-width="4" stroke-linecap="round"/>
+  <path d="M940 566c26-16 37 1 61-10s28-35 53-24 37-2 57-10 36 19 59 10 30-35 55-23 37-2 55-14 31-6 52-3 34-14 57-11 36-19 55-20v129H940Z" fill="#A855F7" fill-opacity=".06"/>
+  <g fill="#718096" font-family="Inter,Arial,sans-serif" font-size="10"><text x="938" y="622">Mon</text><text x="1018" y="622">Tue</text><text x="1098" y="622">Wed</text><text x="1178" y="622">Thu</text><text x="1258" y="622">Fri</text><text x="1338" y="622">Sat</text><text x="1418" y="622">Sun</text></g>
+
+  <!-- Sample intake table -->
+  <rect x="310" y="674" width="1182" height="300" rx="16" fill="#0E1622" stroke="#273448"/>
+  <text x="338" y="715" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="16" font-weight="600">Recent intake</text>
+  <text x="338" y="740" fill="#718096" font-family="Inter,Arial,sans-serif" font-size="12">Fictional records for illustration</text>
+  <g fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="1">
+    <text x="340" y="787">CONTACT</text><text x="668" y="787">TYPE</text><text x="930" y="787">STATUS</text><text x="1195" y="787">ASSIGNED TO</text><text x="1392" y="787">RECEIVED</text>
+  </g>
+  <path d="M338 801H1466M338 859H1466M338 917H1466" stroke="#202B3A"/>
+  <circle cx="362" cy="830" r="16" fill="#172554"/><text x="356" y="834" fill="#BFDBFE" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">01</text>
+  <text x="391" y="827" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="600">Sample contact 01</text><text x="391" y="845" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="10">sample@example.test</text>
+  <text x="668" y="836" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="12">Website enquiry</text>
+  <rect x="930" y="818" width="67" height="23" rx="11.5" fill="#1D4ED8" fill-opacity=".18"/><circle cx="943" cy="829.5" r="3" fill="#60A5FA"/><text x="953" y="833" fill="#BFDBFE" font-family="Inter,Arial,sans-serif" font-size="10">New</text>
+  <text x="1195" y="836" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="12">Unassigned</text><text x="1392" y="836" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="11">Today</text>
+
+  <circle cx="362" cy="888" r="16" fill="#312E81"/><text x="356" y="892" fill="#DDD6FE" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">02</text>
+  <text x="391" y="885" fill="#E2E8F0" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="600">Sample contact 02</text><text x="391" y="903" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="10">sample@example.test</text>
+  <text x="668" y="894" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="12">Booking request</text>
+  <rect x="930" y="876" width="92" height="23" rx="11.5" fill="#7C3AED" fill-opacity=".17"/><circle cx="943" cy="887.5" r="3" fill="#A78BFA"/><text x="953" y="891" fill="#DDD6FE" font-family="Inter,Arial,sans-serif" font-size="10">Contacted</text>
+  <text x="1195" y="894" fill="#A8B3C4" font-family="Inter,Arial,sans-serif" font-size="12">Sample staff</text><text x="1392" y="894" fill="#64748B" font-family="Inter,Arial,sans-serif" font-size="11">Yesterday</text>
+</svg>

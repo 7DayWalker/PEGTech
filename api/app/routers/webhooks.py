@@ -99,7 +99,13 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
         if not signature or not hmac.compare_digest(signature, expected):
             return JSONResponse({"detail": "Invalid signature."}, status_code=403)
     else:
-        print("whatsapp webhook: WHATSAPP_APP_SECRET not set — skipping signature check.", flush=True)
+        if config.is_production_environment():
+            print("whatsapp webhook: WHATSAPP_APP_SECRET is required in production; refusing unsigned payload.", flush=True)
+            return JSONResponse(
+                {"detail": "Webhook signature verification is not configured."},
+                status_code=503,
+            )
+        print("whatsapp webhook: WHATSAPP_APP_SECRET not set — accepting unsigned payload for non-production use only.", flush=True)
 
     try:
         payload = await request.json()

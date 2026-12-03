@@ -28,9 +28,11 @@ def _client_ip(request: Request) -> str:
 
 @router.post("/csr")
 def csr_chat(payload: dict, background_tasks: BackgroundTasks, request: Request, db: Session = Depends(get_db)):
-    """AI CSR — first response before human joins. Public, unauthenticated,
-    and therefore rate-limited per client IP (see rate_limit.py) since
-    it's the one AI surface a stranger can hit directly."""
+    """AI-assisted first response with staff escalation for offline follow-up.
+
+    Public and unauthenticated, so this endpoint is rate-limited per client
+    IP (see rate_limit.py) because it is directly reachable by site visitors.
+    """
     allowed, retry_after = check_rate_limit(
         f"csr:{_client_ip(request)}", CSR_RATE_LIMIT_MAX, CSR_RATE_LIMIT_WINDOW_SECONDS
     )
@@ -42,11 +44,35 @@ def csr_chat(payload: dict, background_tasks: BackgroundTasks, request: Request,
         )
 
     message = payload.get("message", "")
-    session_id = payload.get("session_id", "default")
-    history = payload.get("history", [])
+    if not isinstance(message, str) or not message.strip():
+        raise HTTPException(status_code=422, detail="Message must be a non-empty string.")
+    message = message.strip()
+    if len(message) > 2000:
+        raise HTTPException(status_code=422, detail="Keep chat messages under 2,000 characters.")
+
+    session_id = payload.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 100:
+        raise HTTPException(status_code=422, detail="Chat session identifier is invalid.")
+    session_id = session_id.strip()
+
+    raw_history = payload.get("history", [])
+    history = []
+    if isinstance(raw_history, list):
+        for turn in raw_history[-16:]:
+            if (
+                isinstance(turn, dict)
+                and turn.get("role") in {"user", "assistant"}
+                and isinstance(turn.get("content"), str)
+            ):
+                history.append({
+                    "role": turn["role"],
+                    "content": turn["content"][:2000],
+                })
 
     result = csr_response_ai(message, history)
-    escalate = result.get("escalate", False)
+    # Defense in depth: never let a non-empty string such as "false" become
+    # a truthy escalation flag at the persistence/handoff boundary.
+    escalate = result.get("escalate") is True
 
     # Log the interaction
     interaction = models.AiInteraction(
@@ -96,7 +122,10 @@ def csr_chat(payload: dict, background_tasks: BackgroundTasks, request: Request,
             # anonymous CSR-widget visitor even if they saw the
             # escalation instantly — pull out any contact info anywhere
             # in the conversation so far, not just this one message.
-            full_email, full_phone = escalation_notify.extract_contact_info(full_transcript)
+            visitor_text = "\n".join(
+                [turn["content"] for turn in history if turn["role"] == "user"] + [message]
+            )
+            full_email, full_phone = escalation_notify.extract_contact_info(visitor_text)
             esc = models.Escalation(
                 source="csr_widget",
                 client_id=None,
@@ -129,11 +158,7 @@ def csr_chat(payload: dict, background_tasks: BackgroundTasks, request: Request,
 
     if newly_created:
         background_tasks.add_task(escalation_summary.summarize_and_save_background, esc.id)
-        # Previously an escalation only ever wrote a row no one was told
-        # about — the widget's "a human usually joins within 2 minutes"
-        # copy had nothing behind it until a staff member happened to
-        # open the Dashboard. This alerts every active staff account
-        # immediately.
+        # Alert active staff so they can follow up outside the chat.
         background_tasks.add_task(escalation_notify.notify_staff_of_escalation, esc.id)
     elif esc is not None and contact_added:
         # The one case worth a second alert: staff already got told about

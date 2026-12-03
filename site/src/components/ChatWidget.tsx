@@ -1,11 +1,16 @@
-/** AI CSR chat widget — first response before human joins. */
+/** AI-assisted chat widget with clear requests for offline team follow-up. */
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ai } from "../lib/ai";
 import { api } from "../lib/api";
 import { useToast } from "../lib/Toast";
+import {
+  DEFAULT_BUSINESS_TIME_ZONE,
+  type BusinessTimeSettings,
+  labelForTimeZone,
+} from "../lib/businessTime";
 import { Input, Select } from "./Input";
-import { MessageCircle, X, ArrowUp, Sparkles, Calendar, CheckCircle2 } from "lucide-react";
+import { MessageCircle, X, ArrowUp, Sparkles, Calendar } from "lucide-react";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -82,7 +87,6 @@ function TypingDots() {
   );
 }
 
-const SLOTS = ["09:00", "10:30", "12:00", "13:30", "15:00", "16:30"];
 const SERVICES = [
   "Web Development",
   "Mobile Apps",
@@ -92,17 +96,39 @@ const SERVICES = [
   "Tech Consulting",
 ];
 
-type BookingResult = { ref: string; day: string; slot: string };
+type BookingResult = {
+  ref: string;
+  day: string;
+  slot: string;
+  timezone_hint: string;
+  timezone_label: string;
+  request_receipt_email_accepted: boolean;
+  email: string;
+};
 
 /** Compact version of the full Book.tsx form, embedded directly in the
  * chat so a visitor can actually book without leaving the conversation
  * or navigating away. Posts to the same public endpoint Book.tsx uses. */
 function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResult) => void; onDismiss: () => void }) {
-  const [form, setForm] = useState({ name: "", email: "", phone: "", service: "", day: "", slot: "" });
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    phone: "",
+    service: "",
+    day: "",
+    slot: "",
+    timezone_hint: DEFAULT_BUSINESS_TIME_ZONE,
+  });
   const [submitting, setSubmitting] = useState(false);
+  const [businessTime, setBusinessTime] = useState<BusinessTimeSettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsRetry, setSettingsRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [openSlots, setOpenSlots] = useState<string[] | null>(null);
+  const [openSlots, setOpenSlots] = useState<string[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [availabilityRetry, setAvailabilityRetry] = useState(0);
   const { show } = useToast();
 
   function update<K extends keyof typeof form>(key: K, value: string) {
@@ -110,27 +136,68 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
     setError(null);
   }
 
-  // Query real availability for the chosen day instead of always showing
-  // the full static slot list regardless of what's actually already
-  // booked (the standalone /book page has this gap — the in-chat form
-  // doesn't repeat it).
   useEffect(() => {
-    if (!form.day) {
-      setOpenSlots(null);
+    let cancelled = false;
+    setSettingsLoading(true);
+    setSettingsError(null);
+    api.get("/api/public/bookings/settings")
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || typeof data.timezone !== "string" || typeof data.today !== "string") {
+          throw new Error(data?.detail || "Couldn't load the booking timezone.");
+        }
+        const settings: BusinessTimeSettings = {
+          timezone: data.timezone,
+          timezone_label: typeof data.timezone_label === "string"
+            ? data.timezone_label
+            : labelForTimeZone(data.timezone),
+          today: data.today,
+        };
+        if (!cancelled) {
+          setBusinessTime(settings);
+          setForm((prev) => ({ ...prev, timezone_hint: settings.timezone }));
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setBusinessTime(null);
+          setSettingsError(error instanceof Error ? error.message : "Couldn't load the booking timezone.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSettingsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [settingsRetry]);
+
+  useEffect(() => {
+    if (!form.day || !businessTime) {
+      setOpenSlots([]);
+      setAvailabilityError(null);
+      setLoadingSlots(false);
       return;
     }
     let cancelled = false;
+    setOpenSlots([]);
+    setAvailabilityError(null);
     setLoadingSlots(true);
     api
       .get(`/api/public/bookings/availability?day=${encodeURIComponent(form.day)}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (cancelled) return;
-        const slots = Array.isArray(data?.[form.day]) ? data[form.day] : SLOTS;
-        setOpenSlots(slots);
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Couldn't check availability.");
+        if (!Array.isArray(data?.[form.day])) throw new Error("Availability response was invalid.");
+        if (!cancelled) setOpenSlots(data[form.day]);
       })
-      .catch(() => {
-        if (!cancelled) setOpenSlots(SLOTS);
+      .catch((availabilityFailure) => {
+        if (!cancelled) {
+          setOpenSlots([]);
+          setAvailabilityError(
+            availabilityFailure instanceof Error
+              ? availabilityFailure.message
+              : "Couldn't check availability.",
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingSlots(false);
@@ -138,24 +205,42 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
     return () => {
       cancelled = true;
     };
-  }, [form.day]);
+  }, [form.day, availabilityRetry, businessTime]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!businessTime || settingsError) {
+      setError("Booking settings are unavailable. Please retry before requesting a time.");
+      return;
+    }
+    if (loadingSlots || availabilityError || !openSlots.includes(form.slot)) {
+      setError("Choose a time from the currently available list.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
       const res = await api.post("/api/public/bookings", form);
       const data = await res.json().catch(() => ({}));
       if (res.status === 409) {
-        setError("That slot was just taken — please pick a different time.");
+        setForm((prev) => ({ ...prev, slot: "" }));
+        setAvailabilityRetry((count) => count + 1);
+        setError(data.detail || "That slot was just taken. Availability is being refreshed.");
         return;
       }
       if (!res.ok) {
         setError(data.detail || "Couldn't book that slot. Please try a different time.");
         return;
       }
-      onBooked({ ref: data.ref, day: form.day, slot: form.slot });
+      onBooked({
+        ref: data.ref,
+        day: form.day,
+        slot: form.slot,
+        timezone_hint: data.timezone_hint || businessTime.timezone,
+        timezone_label: businessTime.timezone_label,
+        request_receipt_email_accepted: data.request_receipt_email_accepted === true,
+        email: form.email,
+      });
     } catch {
       show("Booking failed. Please try again.", "error");
     } finally {
@@ -170,7 +255,7 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
     >
       <div className="flex items-center justify-between">
         <p className="text-sm font-semibold text-white flex items-center gap-1.5">
-          <Calendar size={14} className="text-gemini-blue" /> Book a call
+          <Calendar size={14} className="text-gemini-blue" /> Request a call
         </p>
         <button type="button" onClick={onDismiss} className="text-gray-500 hover:text-white" aria-label="Dismiss booking form">
           <X size={14} />
@@ -178,6 +263,7 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
       </div>
 
       <Input
+        aria-label="Full name"
         placeholder="Full name"
         value={form.name}
         onChange={(e) => update("name", e.target.value)}
@@ -185,6 +271,7 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
         className="!py-2 !text-sm"
       />
       <Input
+        aria-label="Email"
         type="email"
         placeholder="Email"
         value={form.email}
@@ -209,9 +296,10 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
       <div className="grid grid-cols-2 gap-2">
         <Input
           type="date"
-          min={new Date().toISOString().split("T")[0]}
+          min={businessTime?.today}
           value={form.day}
           onChange={(e) => update("day", e.target.value)}
+          disabled={!businessTime || settingsLoading || !!settingsError}
           required
           className="!py-2 !text-sm"
         />
@@ -219,27 +307,62 @@ function InlineBookingForm({ onBooked, onDismiss }: { onBooked: (r: BookingResul
           value={form.slot}
           onChange={(e) => update("slot", e.target.value)}
           required
-          disabled={!form.day || loadingSlots}
+          disabled={!businessTime || settingsLoading || !!settingsError || !form.day || loadingSlots || !!availabilityError || openSlots.length === 0}
           className="!py-2 !text-sm"
         >
-          <option value="">{!form.day ? "Pick a date first" : loadingSlots ? "Loading…" : "Time"}</option>
-          {(openSlots ?? SLOTS).map((s) => (
-            <option key={s} value={s}>{s}</option>
-          ))}
-          {openSlots !== null && openSlots.length === 0 && (
-            <option value="" disabled>No open slots that day</option>
-          )}
+          <option value="">
+            {!form.day
+              ? "Pick a date first"
+              : loadingSlots
+                ? "Checking availability…"
+                : availabilityError
+                  ? "Availability unavailable"
+                  : openSlots.length === 0
+                    ? "No open times"
+                    : "Select a time"}
+          </option>
+          {openSlots.map((slot) => <option key={slot} value={slot}>{slot}</option>)}
         </Select>
       </div>
+      <p className="text-[11px] text-gray-500">
+        {businessTime ? `Times shown in ${businessTime.timezone_label}.` : settingsLoading ? "Loading booking timezone…" : "Booking timezone unavailable."}
+      </p>
+      {settingsError && (
+        <div className="flex items-center justify-between gap-2 text-xs text-red-400" role="alert">
+          <span>{settingsError}</span>
+          <button
+            type="button"
+            className="shrink-0 underline hover:text-red-300"
+            onClick={() => setSettingsRetry((count) => count + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {availabilityError && (
+        <div className="flex items-center justify-between gap-2 text-xs text-red-400" role="alert">
+          <span>{availabilityError}</span>
+          <button
+            type="button"
+            className="shrink-0 underline hover:text-red-300"
+            onClick={() => setAvailabilityRetry((count) => count + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {!loadingSlots && !availabilityError && form.day && openSlots.length === 0 && (
+        <p className="text-xs text-gray-400" role="status">No open times are available on that date.</p>
+      )}
 
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {error && <p className="text-xs text-red-400" role="alert">{error}</p>}
 
       <button
         type="submit"
-        disabled={submitting}
+        disabled={submitting || settingsLoading || !businessTime || !!settingsError || loadingSlots || !!availabilityError || !form.slot || !openSlots.includes(form.slot)}
         className="w-full py-2.5 rounded-xl bg-gemini-gradient text-white text-sm font-semibold disabled:opacity-50 hover:opacity-90 active:scale-[0.99] transition-all"
       >
-        {submitting ? "Booking…" : "Confirm booking"}
+        {submitting ? "Submitting…" : "Request this time"}
       </button>
     </form>
   );
@@ -254,7 +377,9 @@ export function ChatWidget() {
   const [loading, setLoading] = useState(false);
   const [showBookingForm, setShowBookingForm] = useState(false);
   const [bookingResult, setBookingResult] = useState<BookingResult | null>(null);
-  const [sessionId] = useState(() => "s_" + Math.random().toString(36).slice(2));
+  const [sessionId] = useState(() =>
+    window.crypto?.randomUUID?.() || `s_${Math.random().toString(36).slice(2)}`,
+  );
   const endRef = useRef<HTMLDivElement>(null);
   const { show } = useToast();
 
@@ -298,19 +423,24 @@ export function ChatWidget() {
   function handleBooked(result: BookingResult) {
     setShowBookingForm(false);
     setBookingResult(result);
-    const pretty = new Date(result.day + "T00:00:00").toLocaleDateString(undefined, {
+    const zoneLabel = result.timezone_label || result.timezone_hint;
+    const pretty = new Date(`${result.day}T12:00:00Z`).toLocaleDateString(undefined, {
+      timeZone: "UTC",
       weekday: "long",
       month: "long",
       day: "numeric",
     });
+    const receipt = result.request_receipt_email_accepted
+      ? `The email service accepted a request receipt for ${result.email}; inbox delivery is not confirmed.`
+      : "The email service did not confirm accepting a request receipt.";
     setMessages((prev) => [
       ...prev,
       {
         role: "assistant",
-        content: `You're booked for ${pretty} at ${result.slot}. Confirmation ref ${result.ref} — we'll email you shortly.`,
+        content: `Booking request received for ${pretty} at ${result.slot} (${zoneLabel}). This is not a confirmed appointment; please contact PEGTech to confirm the time. ${receipt} Reference ${result.ref}.`,
       },
     ]);
-    show("Call booked! Check your email for confirmation.", "success");
+    show(`Booking request received. Reference ${result.ref}.`, "success");
   }
 
   async function sendMessage(text?: string) {
@@ -346,7 +476,7 @@ export function ChatWidget() {
       }
       if (data.escalate) {
         show(
-          "This has been flagged for our team — a teammate usually reaches out directly (by phone, email, or WhatsApp) within about 2 minutes.",
+          "Your request has been flagged for our team. Staff may follow up outside this chat if contact details are available.",
           "info"
         );
       }
@@ -368,7 +498,7 @@ export function ChatWidget() {
           >
             <X size={12} />
           </button>
-          👋 Hi! Questions about our services or pricing? Chat with us — our team usually replies within 2 minutes.
+          👋 Questions about our services or pricing? Ask the AI assistant, or use Contact to reach the team.
         </div>
       )}
 
@@ -398,7 +528,7 @@ export function ChatWidget() {
                 AI Assistant
               </h3>
               <p className="text-xs text-white/80 mt-0.5">
-                Instant AI replies • A teammate follows up fast if needed
+                AI-assisted answers • Request a team follow-up
               </p>
             </div>
             <button
@@ -415,8 +545,8 @@ export function ChatWidget() {
               <div className="space-y-4">
                 <div className="mr-auto max-w-[90%] bg-dark-700/80 text-gray-200 rounded-2xl rounded-bl-sm px-4 py-3 text-sm">
                   👋 Hi, I'm PEGTech's AI assistant. Ask me about our services, pricing,
-                  or anything else — I'm here 24/7, and if you need a human, a
-                  teammate typically follows up directly within about 2 minutes.
+                  or how to get started. I can help with common questions; for
+                  a person to follow up, use our contact form or request a call.
                 </div>
                 <div>
                   <p className="text-xs font-medium text-gray-500 mb-2 flex items-center gap-1">
@@ -436,7 +566,7 @@ export function ChatWidget() {
                       onClick={openBookingForm}
                       className="text-left text-sm px-3.5 py-2.5 rounded-xl border border-white/10 bg-white/[0.03] text-gray-300 hover:bg-white/[0.08] hover:border-white/20 hover:text-white transition-colors flex items-center gap-2"
                     >
-                      <Calendar size={14} className="text-gemini-blue shrink-0" /> Book a call
+                      <Calendar size={14} className="text-gemini-blue shrink-0" /> Request a call
                     </button>
                   </div>
                 </div>
@@ -456,13 +586,6 @@ export function ChatWidget() {
               </div>
             ))}
 
-            {bookingResult && (
-              <div className="mr-auto max-w-[90%] flex items-start gap-2 bg-green-500/10 border border-green-500/20 text-green-300 rounded-2xl rounded-bl-sm px-4 py-3 text-sm">
-                <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
-                <span>Booking confirmed — ref {bookingResult.ref}. Check your email.</span>
-              </div>
-            )}
-
             {showBookingForm && (
               <InlineBookingForm onBooked={handleBooked} onDismiss={() => setShowBookingForm(false)} />
             )}
@@ -474,6 +597,7 @@ export function ChatWidget() {
           <div className="p-3 border-t border-white/10 shrink-0">
             <div className="flex gap-2">
               <input
+                aria-label="Type your message"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && sendMessage()}
@@ -490,7 +614,7 @@ export function ChatWidget() {
               </button>
             </div>
             <p className="text-[11px] text-center text-gray-500 mt-2">
-              AI-generated — a real teammate typically responds within ~2 minutes.
+              AI-generated responses may be imperfect. Contact us for human support.
             </p>
           </div>
         </div>
