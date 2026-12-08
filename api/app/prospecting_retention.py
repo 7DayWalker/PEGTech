@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import exists, select, text
+from sqlalchemy import and_, exists, or_, select, text
 from sqlalchemy.orm import Session
 
 from app import models
@@ -61,7 +61,7 @@ def purge_expired_prospecting_data(
     if current.tzinfo is not None:
         current = current.astimezone(timezone.utc).replace(tzinfo=None)
     cutoff = current - timedelta(days=days)
-    results = {"people": 0, "companies": 0, "runs": 0, "source_pages": 0, "record_events": 0, "suppressions": 0}
+    results = {"people": 0, "companies": 0, "activities": 0, "runs": 0, "source_pages": 0, "record_events": 0, "suppressions": 0}
 
     bind = getattr(SessionLocal, "kw", {}).get("bind")
     if bind is None:
@@ -90,6 +90,15 @@ def purge_expired_prospecting_data(
             models.ProspectingSourcePage,
             models.ProspectingSourcePage.run_id.in_(terminal_run_ids),
         )
+        expired_person_ids = select(models.Prospect.id).where(models.Prospect.updated_at < cutoff)
+        results["activities"] = _delete_in_batches(
+            db,
+            models.ProspectingActivity,
+            or_(
+                models.ProspectingActivity.created_at < cutoff,
+                and_(models.ProspectingActivity.entity_type == "person", models.ProspectingActivity.entity_id.in_(expired_person_ids)),
+            ),
+        )
         results["people"] = _delete_in_batches(
             db,
             models.Prospect,
@@ -103,6 +112,14 @@ def purge_expired_prospecting_data(
         )
 
         still_linked_person = exists().where(models.Prospect.company_id == models.ProspectCompany.id)
+        expired_company_ids = select(models.ProspectCompany.id).where(
+            (models.ProspectCompany.updated_at < cutoff) & ~still_linked_person
+        )
+        results["activities"] += _delete_in_batches(
+            db,
+            models.ProspectingActivity,
+            and_(models.ProspectingActivity.entity_type == "company", models.ProspectingActivity.entity_id.in_(expired_company_ids)),
+        )
         results["companies"] = _delete_in_batches(
             db,
             models.ProspectCompany,

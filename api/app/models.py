@@ -885,6 +885,35 @@ class Prospect(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class ProspectingActivity(Base):
+    """Manual-only tasks, message drafts and contact-history entries for prospects."""
+    __tablename__ = "prospecting_activities"
+    __table_args__ = (
+        CheckConstraint("entity_type IN ('company', 'person')", name="ck_prospecting_activities_entity_type"),
+        CheckConstraint("activity_type IN ('task', 'draft', 'contact_attempt', 'note')", name="ck_prospecting_activities_type"),
+        CheckConstraint("status IN ('open', 'done', 'cancelled', 'draft', 'archived', 'logged')", name="ck_prospecting_activities_status"),
+        Index("ix_prospecting_activities_entity", "entity_type", "entity_id", "created_at"),
+        Index("ix_prospecting_activities_due", "status", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    # Entity is polymorphic (company/person) and is validated in the router.
+    # Activities are removed when their prospect record expires.
+    entity_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    activity_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    channel: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    body_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    outcome: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class ProspectingRecordEvent(Base):
     """Append-only, minimized audit metadata for company/person actions."""
     __tablename__ = "prospecting_record_events"

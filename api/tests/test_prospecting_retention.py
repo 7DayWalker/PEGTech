@@ -93,6 +93,31 @@ def test_retention_removes_expired_records_but_preserves_suppression_and_source_
         )
         db.add_all([expired_person, expired_child, recent_person])
         db.flush()
+        expired_person_task = models.ProspectingActivity(
+            entity_type="person", entity_id=expired_person.id, activity_type="task",
+            subject="Old person task", status="open", created_at=old, updated_at=old,
+        )
+        expired_child_task = models.ProspectingActivity(
+            entity_type="person", entity_id=expired_child.id, activity_type="task",
+            subject="Task for expired person", status="open", created_at=recent, updated_at=recent,
+        )
+        retained_person_task = models.ProspectingActivity(
+            entity_type="person", entity_id=recent_person.id, activity_type="task",
+            subject="Task for retained person", status="open", created_at=recent, updated_at=recent,
+        )
+        expired_company_task = models.ProspectingActivity(
+            entity_type="company", entity_id=expired_company.id, activity_type="task",
+            subject="Task for expired company", status="open", created_at=recent, updated_at=recent,
+        )
+        retained_company_task = models.ProspectingActivity(
+            entity_type="company", entity_id=retained_parent_company.id, activity_type="task",
+            subject="Task for retained company", status="open", created_at=recent, updated_at=recent,
+        )
+        db.add_all([
+            expired_person_task, expired_child_task, retained_person_task,
+            expired_company_task, retained_company_task,
+        ])
+        db.flush()
         db.add_all([
             models.ProspectSuppression(
                 email_normalized="expired@example.com", reason="opt-out", evidence="Do not contact.", created_at=old,
@@ -111,9 +136,11 @@ def test_retention_removes_expired_records_but_preserves_suppression_and_source_
         retained_company_id = retained_parent_company.id
         retained_reviewed_company_id = retained_reviewed_company.id
         recent_person_id = recent_person.id
+        retained_person_task_id = retained_person_task.id
+        retained_company_task_id = retained_company_task.id
 
     result = prospecting_retention.purge_expired_prospecting_data(30, now=now)
-    assert result == {"people": 2, "companies": 2, "runs": 1, "source_pages": 1, "record_events": 1, "suppressions": 0}
+    assert result == {"people": 2, "companies": 2, "activities": 3, "runs": 1, "source_pages": 1, "record_events": 1, "suppressions": 0}
 
     with session_factory() as db:
         assert db.query(models.Prospect).count() == 1
@@ -126,6 +153,9 @@ def test_retention_removes_expired_records_but_preserves_suppression_and_source_
         assert db.query(models.ProspectingDiscoveryRun).count() == 1
         assert db.query(models.ProspectingSourcePage).count() == 1
         assert db.query(models.ProspectingRecordEvent).count() == 1
+        assert db.query(models.ProspectingActivity).count() == 2
+        assert db.get(models.ProspectingActivity, retained_person_task_id) is not None
+        assert db.get(models.ProspectingActivity, retained_company_task_id) is not None
 
     Base.metadata.drop_all(engine)
     engine.dispose()

@@ -5,6 +5,8 @@ import { Badge } from "../../components/Badge";
 import { Card } from "../../components/Card";
 import { api } from "../../lib/api";
 import { useToast } from "../../lib/Toast";
+import { ProspectingActivityPanel } from "./ProspectingActivityPanel";
+import { ProspectingResearchPanel } from "./ProspectingResearchPanel";
 
 const inputClass = "w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-400 focus:outline-none";
 const buttonClass = "inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40";
@@ -167,6 +169,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
   const [segmentDraft, setSegmentDraft] = useState<SegmentDraft | null>(null);
   const [editingCompanyId, setEditingCompanyId] = useState<number | null>(null);
   const [companyDraft, setCompanyDraft] = useState<CompanyDraft | null>(null);
+  const [activityCompanyId, setActivityCompanyId] = useState<number | null>(null);
   const [sourceId, setSourceId] = useState("");
   const [companyForm, setCompanyForm] = useState({
     company_name: "", segment_id: "", website_url: "", industry: "", description: "", city: "Lagos", region: "", country_code: "NG", source_url: "", source_evidence: "",
@@ -347,6 +350,10 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
   });
 
   const sourceGate = approvedSources.length === 0;
+  const refreshWorkspace = useCallback(() => {
+    void load();
+    onUpdated?.();
+  }, [load, onUpdated]);
 
   return (
     <div className="space-y-6">
@@ -398,6 +405,8 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         </div>
         {!loading && !segments.length && <Empty>No campaign segments were returned. Apply the prospecting-segments migration first.</Empty>}
       </Card>
+
+      <ProspectingResearchPanel segments={segments} sources={sources} onUpdated={refreshWorkspace} />
 
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
@@ -474,8 +483,12 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
                     {company.source_evidence && <p className="mt-2 text-xs text-slate-500">Evidence: {company.source_evidence}</p>}
                     {company.review_note && <p className="mt-1 text-xs text-slate-500">Review note: {company.review_note}</p>}
                   </div>
-                  <button disabled={busy} onClick={() => { setEditingCompanyId(company.id); setCompanyDraft(companyDraftFrom(company)); }} className={`${buttonClass} border border-white/10 bg-white/5 px-3 text-slate-200 hover:bg-white/10`}>Review company</button>
+                  <div className="flex gap-2">
+                    <button disabled={busy} onClick={() => setActivityCompanyId(activityCompanyId === company.id ? null : company.id)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 text-slate-200 hover:bg-white/10`}>Follow-up</button>
+                    <button disabled={busy} onClick={() => { setEditingCompanyId(company.id); setCompanyDraft(companyDraftFrom(company)); }} className={`${buttonClass} border border-white/10 bg-white/5 px-3 text-slate-200 hover:bg-white/10`}>Review company</button>
+                  </div>
                 </div>
+                {activityCompanyId === company.id && <div className="mt-4"><ProspectingActivityPanel entityType="company" entityId={company.id} entityLabel={company.company_name} optedOut={company.opted_out} onUpdated={refreshWorkspace} onClose={() => setActivityCompanyId(null)} /></div>}
                 {editingCompanyId === company.id && companyDraft && (
                   <form onSubmit={(event) => void saveCompanyReview(event)} className="mt-4 grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2">
                     <Field label="Company name"><input required value={companyDraft.company_name} onChange={(event) => setCompanyDraft({ ...companyDraft, company_name: event.target.value })} className={inputClass} /></Field>

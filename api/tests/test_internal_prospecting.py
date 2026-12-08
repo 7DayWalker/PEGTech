@@ -174,7 +174,10 @@ def test_native_status_is_internal_and_crawl_is_disabled_by_default(prospecting_
     response = client.get("/api/admin/prospecting/status", headers=staff_headers)
     assert response.status_code == 200
     assert response.json()["crawl_enabled"] is False
-    assert response.json()["provider"] == "PEGTech native public-page workflow"
+    assert response.json()["provider"] == "PEGTech lead workspace with opt-in company web search"
+    assert response.json()["web_search_enabled"] is False
+    assert response.json()["web_search_configured"] is False
+    assert response.json()["web_search_ready"] is False
     assert response.json()["paid_provider_configured"] is False
     assert response.json()["automated_outreach"] is False
     assert response.json()["source_count"] == 0
@@ -1118,3 +1121,192 @@ def test_prospecting_csv_parser_is_bounded_and_rejects_unknown_columns():
         parse_prospecting_csv(b"record_type,source_url,source_evidence,phone\\n")
     with pytest.raises(ProspectingCSVFileError, match="1 MB"):
         parse_prospecting_csv(b"x" * (MAX_PROSPECTING_CSV_BYTES + 1))
+
+
+def test_web_search_is_staff_only_opt_in_and_results_are_transient(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, session_factory, staff_headers, _owner_headers, *_ = prospecting_app
+    segment_id = next(
+        row["id"] for row in client.get("/api/admin/prospecting/segments", headers=staff_headers).json()
+        if row["slug"] == "sme-founders"
+    )
+    payload = {
+        "research_mode": "prospects",
+        "segment_id": segment_id,
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "focus": "professional service firms",
+        "max_results": 8,
+    }
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", False)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "")
+    denied = client.post("/api/admin/prospecting/research/search", headers=staff_headers, json=payload)
+    assert denied.status_code == 503
+
+    no_auth = client.post("/api/admin/prospecting/research/search", json=payload)
+    assert no_auth.status_code == 401
+
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_company_queries", lambda **_kwargs: (["Lagos service companies"], True))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Example Services Ltd",
+            url="https://example.com/about",
+            domain="example.com",
+            snippet="A business services company in Lagos.",
+        ),
+    ])
+    monkeypatch.setattr(prospecting, "score_company_results", lambda **_kwargs: ({1: {"fit_score": 82, "fit_reason": "The page describes business services."}}, True))
+
+    response = client.post("/api/admin/prospecting/research/search", headers=staff_headers, json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["research_mode"] == "prospects"
+    assert response.json()["results_saved"] is False
+    assert response.json()["results"][0]["fit_score"] == 82
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+        assert db.query(models.Prospect).count() == 0
+
+
+def test_company_and_competitor_research_does_not_require_an_icp_or_stage_results(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, session_factory, staff_headers, *_ = prospecting_app
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_company_research_queries", lambda **kwargs: [f"{kwargs['company_name']} competitors in Lagos"])
+    monkeypatch.setattr(prospecting, "plan_company_queries", lambda **_kwargs: pytest.fail("ICP planning is not used for competitor research"))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Market Alternatives",
+            url="https://example.com/alternatives",
+            domain="example.com",
+            snippet="A company comparison page.",
+        ),
+    ])
+    monkeypatch.setattr(prospecting, "score_company_results", lambda **_kwargs: pytest.fail("Prospect fit triage is not used for competitor research"))
+
+    response = client.post("/api/admin/prospecting/research/search", headers=staff_headers, json={
+        "research_mode": "competitors",
+        "company_name": "Example Analytics",
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "max_results": 8,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["research_mode"] == "competitors"
+    assert response.json()["segment_id"] is None
+    assert response.json()["query_planned_by_ai"] is False
+    assert response.json()["results_scored_by_ai"] is False
+    assert response.json()["results_saved"] is False
+    assert "transient" in response.json()["notice"].lower()
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+
+    invalid_person_lookup = client.post("/api/admin/prospecting/research/search", headers=staff_headers, json={
+        "research_mode": "competitors",
+        "company_name": "Example Analytics",
+        "market": "Lagos, Nigeria",
+        "focus": "find decision makers and email addresses",
+    })
+    assert invalid_person_lookup.status_code == 422
+
+
+def test_manual_activity_history_and_opt_out_enforcement(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    segment_id = next(
+        row["id"] for row in client.get("/api/admin/prospecting/segments", headers=staff_headers).json()
+        if row["slug"] == "smb-service-firms"
+    )
+    source_url = "https://example.com/listing/sample-services"
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Sample Services Ltd",
+        "segment_id": segment_id,
+        "website_url": "https://sample-services.example",
+        "source_urls": [source_url],
+        "source_evidence": "The listing describes Sample Services as a Lagos business.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+    person_response = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": company["id"],
+        "full_name": "Avery Example",
+        "job_title": "Operations lead",
+        "email": "avery@sample-services.example",
+        "email_source_url": source_url,
+        "email_publication_confirmed": True,
+        "source_urls": [source_url],
+        "source_evidence": "The reviewed page lists Avery and explicitly publishes this email.",
+    })
+    assert person_response.status_code == 201, person_response.text
+    person = person_response.json()
+
+    task = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "person",
+        "entity_id": person["id"],
+        "activity_type": "task",
+        "subject": "Follow up next week",
+        "due_at": "2026-11-02T09:00:00Z",
+    })
+    assert task.status_code == 201, task.text
+    assert task.json()["status"] == "open"
+    completed = client.put(f"/api/admin/prospecting/activities/{task.json()['id']}", headers=staff_headers, json={"status": "done"})
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "done"
+
+    draft = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "person",
+        "entity_id": person["id"],
+        "activity_type": "draft",
+        "channel": "email",
+        "subject": "Introductory message",
+        "body_text": "A manually reviewed draft; PEGTech does not send it.",
+    })
+    assert draft.status_code == 201, draft.text
+    invalid_draft = client.put(f"/api/admin/prospecting/activities/{draft.json()['id']}", headers=staff_headers, json={"body_text": "   "})
+    assert invalid_draft.status_code == 422
+
+    attempt = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "person",
+        "entity_id": person["id"],
+        "activity_type": "contact_attempt",
+        "channel": "email",
+        "subject": "Manual contact attempt",
+        "outcome": "opted_out",
+        "body_text": "The contact requested no further outreach.",
+    })
+    assert attempt.status_code == 201, attempt.text
+    assert attempt.json()["status"] == "logged"
+    history = client.get(
+        f"/api/admin/prospecting/activities?entity_type=person&entity_id={person['id']}",
+        headers=staff_headers,
+    )
+    assert history.status_code == 200
+    assert history.json()["suppressed"] is True
+
+    people = client.get("/api/admin/prospecting/people?limit=100", headers=staff_headers).json()["items"]
+    stored_person = next(row for row in people if row["id"] == person["id"])
+    assert stored_person["opted_out"] is True
+    suppressions = client.get("/api/admin/prospecting/suppressions?limit=100", headers=staff_headers).json()["items"]
+    assert any(row["email"] == "avery@sample-services.example" for row in suppressions)
+
+    blocked_task = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "person",
+        "entity_id": person["id"],
+        "activity_type": "task",
+        "subject": "Do not permit this follow-up",
+    })
+    assert blocked_task.status_code == 409
+    append_only = client.put(f"/api/admin/prospecting/activities/{attempt.json()['id']}", headers=staff_headers, json={"outcome": "replied"})
+    assert append_only.status_code == 409
+    note = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "person",
+        "entity_id": person["id"],
+        "activity_type": "note",
+        "subject": "Internal note",
+        "body_text": "Opt-out confirmed and future contact is blocked.",
+    })
+    assert note.status_code == 201, note.text

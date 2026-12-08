@@ -1,5 +1,5 @@
 /** PEGTech-owned internal public-page prospecting; no vendor search or outreach integration. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -26,6 +26,7 @@ import { Container } from "../../components/Section";
 import { Badge } from "../../components/Badge";
 import { GlowBackground } from "../../components/GlowBackground";
 import { ProspectingCampaignWorkspace } from "./ProspectingCampaignWorkspace";
+import { ProspectingActivityPanel } from "./ProspectingActivityPanel";
 
 type SourceStatus = "pending" | "approved" | "paused" | "rejected";
 type Source = {
@@ -131,6 +132,12 @@ type ImportResult = {
 };
 type AppStatus = {
   crawl_enabled: boolean;
+  web_search_enabled: boolean;
+  web_search_configured: boolean;
+  web_search_ready: boolean;
+  web_search_provider: string;
+  web_search_disabled_reason?: string | null;
+  ai_research_ready: boolean;
   provider: string;
   paid_provider_configured: boolean;
   source_count: number;
@@ -267,6 +274,7 @@ export function ProspectingAdmin() {
   const [prospectFilter, setProspectFilter] = useState("all");
   const [editingProspectId, setEditingProspectId] = useState<number | null>(null);
   const [prospectDraft, setProspectDraft] = useState<ProspectDraft | null>(null);
+  const [activityProspectId, setActivityProspectId] = useState<number | null>(null);
 
   const [suppressionEmail, setSuppressionEmail] = useState("");
   const [suppressionDomain, setSuppressionDomain] = useState("");
@@ -284,10 +292,12 @@ export function ProspectingAdmin() {
         .some((value) => value?.toLowerCase().includes(query));
     });
   }, [prospects, prospectQuery, prospectFilter]);
+  const selectedActivityProspect = prospects.find((item) => item.id === activityProspectId) || null;
 
+  const hasLoadedOnce = useRef(false);
   const load = useCallback(async () => {
     if (initializing || !user || user.typ !== "staff") return;
-    setLoading(true);
+    if (!hasLoadedOnce.current) setLoading(true);
     try {
       const [statusRes, sourcesRes, runsRes, prospectsRes, suppressionsRes, segmentsRes] = await Promise.all([
         api.get("/api/admin/prospecting/status"),
@@ -324,6 +334,7 @@ export function ProspectingAdmin() {
       show(error instanceof Error ? error.message : "Could not load the internal prospecting workspace.", "error");
     } finally {
       setLoading(false);
+      hasLoadedOnce.current = true;
     }
   }, [initializing, user, show, crawlSourceId, reviewSourceId]);
 
@@ -606,9 +617,9 @@ export function ProspectingAdmin() {
               <ArrowLeft size={15} /> Admin portal
             </Link>
             <div><Badge variant="accent" className="mb-3">PEGTech internal use only</Badge></div>
-            <h1 className="text-3xl font-bold text-white">Public-source prospecting</h1>
+            <h1 className="text-3xl font-bold text-white">AI Lead Research</h1>
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              PEGTech-owned source register, page review and prospect queue. No vendor search/enrichment API, no campaign sender and no automatic link expansion.
+              PEGTech-native workflow to define an ICP, research company candidates across the public web, verify sources, stage leads, and manage manual follow-up. Search and AI scoring are suggestions—not verification.
             </p>
           </div>
           <button onClick={() => void load()} disabled={busy} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}>
@@ -621,15 +632,16 @@ export function ProspectingAdmin() {
             <AlertTriangle className="mt-0.5 shrink-0 text-amber-300" size={19} />
             <div className="text-sm text-slate-200">
               <p className="font-semibold text-amber-100">{approvedSources.length ? `${approvedSources.length} source(s) are owner-approved for the recorded limited use; public visibility alone is not permission.` : "No sources are pre-approved. Public visibility is not permission."}</p>
-              <p className="mt-1 text-slate-300">An owner must document permission, review each source's terms and privacy/policy, and approve it before any fetch or manual record creation. A fetch reads only the exact HTTPS page URLs submitted here, first checks robots.txt, and stages only published email addresses for human review. It does not send messages.</p>
-              <p className="mt-2 text-xs text-amber-100">Source approval is not consent to direct-market to an individual. Do not use person records for marketing until PEGTech's DPO/legal reviewer confirms the applicable lawful basis and any required consent; no send action exists here.</p>
-              <p className="mt-2 text-xs text-slate-400">No paid data API or external prospecting provider is used. Fetching uses PEGTech's server network/hosting bandwidth; review hosting charges before enabling crawl access.</p>
+              <p className="mt-1 text-slate-300">The optional AI web search returns company-level result cards only; it does not crawl result pages or search social profiles. Results stay in the current browser view until staff verifies the cited page. A company can enter PEGTech only after its exact source host is owner-approved. Separate page fetching remains off by default, bounded, and limited to exact submitted URLs.</p>
+              <p className="mt-2 text-xs text-amber-100">Source approval is not consent to direct-market to an individual. The DPO/legal reviewer must approve the personal-data use, notice, lawful basis, consent requirements, external AI/search data flow and retention before personal records or outreach are used. V1 only drafts and logs; it does not send.</p>
+              <p className="mt-2 text-xs text-slate-400">Web search and the existing AI provider chain may incur third-party usage charges. Search API keys remain server-side. Review provider terms, privacy and pricing before enabling the feature; direct page fetching may also use hosting bandwidth.</p>
             </div>
           </div>
         </Card>
 
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-7">
-          <Metric label="Crawl switch" value={status?.crawl_enabled ? "Enabled" : "Off by default"} icon={<Globe size={16} />} good={Boolean(status?.crawl_enabled)} />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-8">
+          <Metric label="AI web search" value={status?.web_search_ready ? "Ready" : status?.web_search_enabled ? "Setup required" : "Off by default"} icon={<Search size={16} />} good={Boolean(status?.web_search_ready)} />
+          <Metric label="Page fetcher" value={status?.crawl_enabled ? "Enabled" : "Off by default"} icon={<Globe size={16} />} good={Boolean(status?.crawl_enabled)} />
           <Metric label="Approved sources" value={`${status?.approved_source_count ?? 0} / ${status?.source_count ?? 0}`} icon={<ShieldCheck size={16} />} good={Boolean(status?.approved_source_count)} />
           <Metric label="Companies awaiting review" value={String(status?.company_pending_review_count ?? 0)} icon={<Users size={16} />} />
           <Metric label="People awaiting review" value={String(status?.pending_review_count ?? 0)} icon={<Users size={16} />} />
@@ -646,6 +658,10 @@ export function ProspectingAdmin() {
 
         <ProspectingCampaignWorkspace sources={sources} onUpdated={() => void load()} />
 
+        <details className="rounded-2xl border border-white/10 bg-slate-950/20 p-4">
+          <summary className="cursor-pointer list-inside text-sm font-semibold text-slate-300">Advanced source, CSV import & manual page-fetch controls</summary>
+          <p className="mt-2 text-xs text-slate-500">Most staff can use AI company search above. Open these controls for CSV migration, owner source approval, or the separate explicit-page fetcher.</p>
+          <div className="mt-4 space-y-6">
         <Card>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -814,7 +830,7 @@ export function ProspectingAdmin() {
         <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
           <Card>
             <h2 className="text-lg font-bold text-white">3. Inspect explicitly selected pages</h2>
-            <p className="mt-1 mb-4 text-sm text-slate-400">No search engine, directory API, recursive link following, email enrichment or guessed contact data. At most {status?.max_pages_per_run ?? 5} pages per run; only HTML up to {Math.round((status?.max_html_bytes ?? 1_000_000) / 1000)} KB per page.</p>
+            <p className="mt-1 mb-4 text-sm text-slate-400">This legacy fetcher is separate from AI web search and only reads exact HTTPS URLs submitted by staff; it has no directory API, recursive link following, email enrichment or guessed contact data. At most {status?.max_pages_per_run ?? 5} pages per run; only HTML up to {Math.round((status?.max_html_bytes ?? 1_000_000) / 1000)} KB per page.</p>
             <form onSubmit={(event) => void discover(event)} className="space-y-3">
               <Field label="Owner-approved source">
                 <select value={crawlSourceId} onChange={(event) => setCrawlSourceId(event.target.value)} className={inputClass} disabled={!approvedSources.length}>
@@ -857,6 +873,8 @@ export function ProspectingAdmin() {
             )}
           </Card>
         </div>
+          </div>
+        </details>
 
         <Card>
           <div className="flex flex-wrap items-end justify-between gap-4">
@@ -886,7 +904,7 @@ export function ProspectingAdmin() {
                       <td className="px-3 py-3">{[item.company_city, item.company_country_code].filter(Boolean).join(", ") || "—"}</td>
                       <td className="px-3 py-3"><Badge variant={item.review_status === "approved" ? "success" : item.review_status === "pending" ? "warning" : "default"}>{item.review_status}</Badge>{item.opted_out && <div className="mt-1"><Badge variant="warning">opted out</Badge></div>}<p className="mt-1 text-[11px] text-slate-500">Fit: {item.fit_status}{item.fit_score != null ? ` · ${item.fit_score}/100` : ""}</p></td>
                       <td className="px-3 py-3"><div className="space-y-1">{(item.source_urls || []).slice(0, 3).map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="block max-w-[180px] truncate text-xs text-blue-300">Open source ↗</a>)}{item.email_source_url && <p className="text-[10px] text-slate-500">Email cited separately</p>}</div></td>
-                      <td className="px-3 py-3"><button onClick={() => openReview(item)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10`}>Review</button></td>
+                      <td className="px-3 py-3"><div className="flex gap-2"><button onClick={() => setActivityProspectId(activityProspectId === item.id ? null : item.id)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10`}>Follow-up</button><button onClick={() => openReview(item)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10`}>Review</button></div></td>
                     </tr>
                     {editingProspectId === item.id && prospectDraft && (
                       <tr><td colSpan={7} className="px-3 pb-4">
@@ -917,6 +935,8 @@ export function ProspectingAdmin() {
             </div>
           )}
         </Card>
+
+        {selectedActivityProspect && <ProspectingActivityPanel entityType="person" entityId={selectedActivityProspect.id} entityLabel={[selectedActivityProspect.full_name, selectedActivityProspect.company_name].filter(Boolean).join(" · ") || `Person #${selectedActivityProspect.id}`} optedOut={selectedActivityProspect.opted_out} onUpdated={() => void load()} onClose={() => setActivityProspectId(null)} />}
 
         <div className="grid gap-6 xl:grid-cols-2">
           <Card>
@@ -949,7 +969,7 @@ export function ProspectingAdmin() {
         </div>
 
         <div className="pb-8 text-center text-xs text-slate-500">
-          Staff workspace only · No search-provider API · No enrichment · No outbound email, campaign, WhatsApp or Calendar action.
+          Staff workspace only · Company-level web search is opt-in · No profile scraping or contact enrichment · No automated email, campaign, WhatsApp or Calendar action.
         </div>
       </Container>
     </div>

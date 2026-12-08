@@ -1,8 +1,9 @@
-"""PEGTech-owned, staff-only public-web prospecting workflow.
+"""PEGTech-owned, staff-only lead-research workspace.
 
-There is no vendor search, enrichment, campaign, or messaging integration here.
-Public pages are fetched only after owner approval, an explicit global crawl
-switch, and a staff-submitted list of exact same-host HTTPS URLs.
+Company discovery can use an explicitly enabled web-search API, with results
+kept transient until a staff member verifies a cited page and its exact host is
+owner-approved. Direct page fetching remains a separate, explicit, bounded
+workflow. Manual tasks, drafts and contact history never send messages.
 """
 from __future__ import annotations
 
@@ -23,10 +24,14 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import models, schemas
+from app import ai_client, models, schemas
 from app.config import (
     JWT_SECRET,
     PEGTECH_PROSPECTING_CRAWL_ENABLED,
+    PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED,
+    PROSPECTING_MAX_WEB_SEARCHES_PER_STAFF_PER_HOUR,
+    PROSPECTING_SEARCH_API_KEY,
+    PROSPECTING_SEARCH_PROVIDER,
     PROSPECTING_MAX_HTML_BYTES,
     PROSPECTING_MAX_PAGES_PER_RUN,
     PROSPECTING_MIN_REQUEST_INTERVAL_SECONDS,
@@ -53,6 +58,13 @@ from app.prospecting_crawler import (
     wait_between_requests,
 )
 from app.rate_limit import check_rate_limit
+from app.prospecting_web_search import (
+    WebSearchError,
+    plan_company_queries,
+    plan_company_research_queries,
+    score_company_results,
+    search_company_web,
+)
 
 
 router = APIRouter(prefix="/api/admin/prospecting", tags=["internal prospecting"])
@@ -364,6 +376,35 @@ def _mark_person_suppressed(db: Session, person: models.Prospect, actor_id: Opti
         )
 
 
+def _add_suppression_if_missing(
+    db: Session,
+    *,
+    email: Optional[str] = None,
+    company_domain: Optional[str] = None,
+    reason: str,
+    evidence: str,
+    actor_id: Optional[int],
+) -> None:
+    normalized_email = _normalized_email(email)
+    normalized_domain = _normalized_domain(company_domain)
+    if normalized_email and not db.query(models.ProspectSuppression.id).filter_by(email_normalized=normalized_email).first():
+        db.add(models.ProspectSuppression(
+            email_normalized=normalized_email,
+            company_domain=None,
+            reason=reason[:120],
+            evidence=evidence[:2000],
+            created_by_id=actor_id,
+        ))
+    if normalized_domain and not db.query(models.ProspectSuppression.id).filter_by(company_domain=normalized_domain).first():
+        db.add(models.ProspectSuppression(
+            email_normalized=None,
+            company_domain=normalized_domain,
+            reason=reason[:120],
+            evidence=evidence[:2000],
+            created_by_id=actor_id,
+        ))
+
+
 def _record_event_out(row: models.ProspectingRecordEvent) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -376,6 +417,60 @@ def _record_event_out(row: models.ProspectingRecordEvent) -> dict[str, Any]:
         "after_state": row.after_state,
         "occurred_at": _iso(row.occurred_at),
     }
+
+
+def _activity_out(row: models.ProspectingActivity) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "entity_type": row.entity_type,
+        "entity_id": row.entity_id,
+        "activity_type": row.activity_type,
+        "channel": row.channel,
+        "subject": row.subject,
+        "body_text": row.body_text,
+        "outcome": row.outcome,
+        "status": row.status,
+        "due_at": _iso(row.due_at),
+        "completed_at": _iso(row.completed_at),
+        "created_by_id": row.created_by_id,
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def _activity_due_at(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _check_activity_target(
+    db: Session,
+    entity_type: str,
+    entity_id: int,
+    activity_type: Optional[str] = None,
+) -> bool:
+    """Return whether target is suppressed; reject unknown targets."""
+    if entity_type == "company":
+        record = db.get(models.ProspectCompany, entity_id)
+        if not record:
+            raise HTTPException(status_code=404, detail="Company record not found.")
+        suppressed = bool(record.opted_out or _is_suppressed(db, None, record.company_domain))
+    else:
+        record = db.get(models.Prospect, entity_id)
+        if not record:
+            raise HTTPException(status_code=404, detail="Person record not found.")
+        company = db.get(models.ProspectCompany, record.company_id) if record.company_id else None
+        suppressed = bool(
+            record.opted_out
+            or (company and company.opted_out)
+            or _is_suppressed(db, record.email, record.company_domain or (company.company_domain if company else None))
+        )
+    if suppressed and activity_type and activity_type != "note":
+        raise HTTPException(status_code=409, detail="This record is opted out or suppressed. PEGTech cannot create a follow-up task, message draft or contact attempt for it.")
+    return suppressed
 
 
 def _add_import_error(item: _ImportRowPlan, message: str) -> None:
@@ -1259,6 +1354,8 @@ def create_company(
         source_evidence=payload.source_evidence,
         review_status="pending",
         fit_status="pending",
+        fit_score=payload.fit_score,
+        fit_notes=payload.fit_notes,
         opted_out=False,
         created_by_id=staff.id,
     )
@@ -1268,7 +1365,7 @@ def create_company(
         _add_record_event(
             db, entity_type="company", entity_id=company.id, event_type="created",
             actor_id=staff.id,
-            changed_fields=["company_name", "segment_id", "website_url", "company_domain", "industry", "description", "city", "region", "country_code", "source_urls", "source_evidence"],
+            changed_fields=["company_name", "segment_id", "website_url", "company_domain", "industry", "description", "city", "region", "country_code", "source_urls", "source_evidence", "fit_score", "fit_notes"],
             after_state=_record_state(company),
         )
         db.commit()
@@ -1476,15 +1573,266 @@ def list_record_events(
     return {"items": [_record_event_out(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 
+@router.post("/research/search")
+def search_company_candidates(
+    payload: schemas.ProspectingWebSearchIn,
+    db: Session = Depends(get_db),
+    staff: models.AdminUser = Depends(require_staff()),
+):
+    """Run one staff-triggered, company-only search; results are not persisted."""
+    if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
+        raise HTTPException(status_code=503, detail="AI company web search is disabled. It stays off until PEGTech reviews the search-provider terms and the DPO approves the data flow.")
+    if PROSPECTING_SEARCH_PROVIDER != "perplexity":
+        raise HTTPException(status_code=503, detail="The configured web-search provider is not supported by this build.")
+    if not PROSPECTING_SEARCH_API_KEY:
+        raise HTTPException(status_code=503, detail="A server-side web-search provider key is not configured. Store the key as a Railway secret; do not send it from the browser or chat.")
+    segment = _get_segment(
+        db,
+        payload.segment_id,
+        require_active=payload.research_mode == "prospects",
+    )
+    if payload.research_mode == "prospects" and not segment:
+        raise HTTPException(status_code=404, detail="An active campaign segment is required for prospect discovery.")
+    _enforce_user_rate_limit(
+        "web-search", staff.id,
+        PROSPECTING_MAX_WEB_SEARCHES_PER_STAFF_PER_HOUR,
+        window_seconds=3600,
+    )
+    if payload.research_mode == "prospects":
+        assert segment is not None
+        queries, query_planned_by_ai = plan_company_queries(
+            segment_name=segment.name,
+            description=segment.description,
+            offer=segment.offer,
+            criteria=segment.criteria or [],
+            market=payload.market,
+            focus=payload.focus,
+        )
+    else:
+        queries = plan_company_research_queries(
+            research_mode=payload.research_mode,
+            company_name=payload.company_name or "",
+            market=payload.market,
+            focus=payload.focus,
+        )
+        query_planned_by_ai = False
+    try:
+        results = search_company_web(queries, payload.country_code, payload.max_results)
+    except WebSearchError as exc:
+        logger.warning("prospecting web search failed for staff_id=%s provider=%s", staff.id, PROSPECTING_SEARCH_PROVIDER)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if payload.research_mode == "prospects" and segment is not None:
+        scores, results_scored_by_ai = score_company_results(
+            segment_name=segment.name,
+            market=payload.market,
+            criteria=segment.criteria or [],
+            results=results,
+        )
+    else:
+        scores, results_scored_by_ai = {}, False
+    result_items = []
+    for index, result in enumerate(results, start=1):
+        item = result.as_dict()
+        item["result_index"] = index
+        item["fit_score"] = scores.get(index, {}).get("fit_score")
+        item["fit_reason"] = scores.get(index, {}).get("fit_reason")
+        result_items.append(item)
+    return {
+        "research_mode": payload.research_mode,
+        "segment_id": segment.id if segment else None,
+        "company_name": payload.company_name,
+        "provider": PROSPECTING_SEARCH_PROVIDER,
+        "queries": queries,
+        "query_planned_by_ai": query_planned_by_ai,
+        "results_scored_by_ai": results_scored_by_ai,
+        "results": result_items,
+        "results_saved": False,
+        "notice": (
+            "Prospect search cards are transient. A staff member must verify the cited page, and its exact host must be owner-approved before a company can be staged in PEGTech."
+            if payload.research_mode == "prospects"
+            else "Company and competitor research cards are transient and are not saved to PEGTech. Verify information directly at each cited page."
+        ),
+    }
+
+
+@router.get("/activities")
+def list_prospecting_activities(
+    entity_type: str = Query(..., pattern="^(company|person)$"),
+    entity_id: int = Query(..., ge=1),
+    limit: int = Query(50, ge=1, le=MAX_LIST_SIZE),
+    offset: int = Query(0, ge=0, le=100_000),
+    db: Session = Depends(get_db),
+    _staff: models.AdminUser = Depends(require_staff()),
+):
+    suppressed = _check_activity_target(db, entity_type, entity_id)
+    query = db.query(models.ProspectingActivity).filter_by(entity_type=entity_type, entity_id=entity_id)
+    total = query.count()
+    rows = query.order_by(models.ProspectingActivity.created_at.desc(), models.ProspectingActivity.id.desc()).offset(offset).limit(limit).all()
+    return {"items": [_activity_out(row) for row in rows], "total": total, "limit": limit, "offset": offset, "suppressed": suppressed}
+
+
+@router.post("/activities", status_code=201)
+def create_prospecting_activity(
+    payload: schemas.ProspectingActivityCreate,
+    db: Session = Depends(get_db),
+    staff: models.AdminUser = Depends(require_staff()),
+):
+    _check_activity_target(db, payload.entity_type, payload.entity_id, payload.activity_type)
+    status_by_type = {"task": "open", "draft": "draft", "contact_attempt": "logged", "note": "logged"}
+    now = _now()
+    activity = models.ProspectingActivity(
+        entity_type=payload.entity_type,
+        entity_id=payload.entity_id,
+        activity_type=payload.activity_type,
+        channel=payload.channel,
+        subject=payload.subject,
+        body_text=payload.body_text,
+        outcome=payload.outcome,
+        status=status_by_type[payload.activity_type],
+        due_at=_activity_due_at(payload.due_at),
+        completed_at=now if payload.activity_type in {"contact_attempt", "note"} else None,
+        created_by_id=staff.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(activity)
+    if payload.activity_type == "contact_attempt" and payload.outcome == "opted_out":
+        evidence = f"A staff member logged an opted-out outcome on {now.isoformat()} UTC."
+        if payload.entity_type == "person":
+            person = db.get(models.Prospect, payload.entity_id)
+            assert person is not None
+            _mark_person_suppressed(db, person, staff.id)
+            _add_suppression_if_missing(
+                db,
+                email=person.email,
+                reason="person opted out",
+                evidence=evidence,
+                actor_id=staff.id,
+            )
+            person.updated_at = now
+        else:
+            company = db.get(models.ProspectCompany, payload.entity_id)
+            assert company is not None
+            before_state = _record_state(company)
+            company.opted_out = True
+            company.updated_at = now
+            _add_suppression_if_missing(
+                db,
+                company_domain=company.company_domain,
+                reason="company opted out",
+                evidence=evidence,
+                actor_id=staff.id,
+            )
+            for person in db.query(models.Prospect).filter_by(company_id=company.id).all():
+                _mark_person_suppressed(db, person, staff.id)
+                person.updated_at = now
+                _add_suppression_if_missing(
+                    db,
+                    email=person.email,
+                    reason="company opted out",
+                    evidence=evidence,
+                    actor_id=staff.id,
+                )
+            _add_record_event(
+                db,
+                entity_type="company",
+                entity_id=company.id,
+                event_type="suppressed",
+                actor_id=staff.id,
+                changed_fields=["opted_out"],
+                before_state=before_state,
+                after_state=_record_state(company),
+            )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This contact outcome conflicts with an existing suppression record. Refresh and review the lead state.")
+    db.refresh(activity)
+    return _activity_out(activity)
+
+
+@router.put("/activities/{activity_id}")
+def update_prospecting_activity(
+    activity_id: int,
+    payload: schemas.ProspectingActivityUpdate,
+    db: Session = Depends(get_db),
+    _staff: models.AdminUser = Depends(require_staff()),
+):
+    activity = db.get(models.ProspectingActivity, activity_id)
+    if not activity:
+        raise HTTPException(status_code=404, detail="Prospecting activity not found.")
+    if activity.activity_type not in {"task", "draft"}:
+        raise HTTPException(status_code=409, detail="Contact history and notes are append-only; add a new entry instead of editing history.")
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(status_code=422, detail="Provide at least one task or draft field to update.")
+    suppressed = _check_activity_target(db, activity.entity_type, activity.entity_id)
+    if suppressed:
+        allowed_after_opt_out = (
+            activity.activity_type == "task" and updates.get("status") == "cancelled"
+        ) or (
+            activity.activity_type == "draft" and updates.get("status") == "archived"
+        )
+        if not allowed_after_opt_out:
+            raise HTTPException(status_code=409, detail="This record is opted out or suppressed; only cancel the task or archive the draft.")
+    if activity.activity_type == "draft":
+        next_subject = updates.get("subject", activity.subject)
+        next_body = updates.get("body_text", activity.body_text)
+        next_channel = updates.get("channel", activity.channel)
+        if not next_subject or not str(next_subject).strip() or not next_body or not str(next_body).strip() or not next_channel:
+            raise HTTPException(status_code=422, detail="A message draft must keep a title, channel and non-empty text.")
+    if activity.activity_type == "task" and "subject" in updates and not updates["subject"]:
+        raise HTTPException(status_code=422, detail="A follow-up task must keep a title.")
+    if "status" in updates:
+        allowed = {"open", "done", "cancelled"} if activity.activity_type == "task" else {"draft", "archived"}
+        if updates["status"] not in allowed:
+            raise HTTPException(status_code=422, detail="The requested status does not apply to this activity type.")
+        activity.status = updates["status"]
+        activity.completed_at = _now() if updates["status"] in {"done", "cancelled", "archived"} else None
+    if "due_at" in updates:
+        if activity.activity_type != "task":
+            raise HTTPException(status_code=422, detail="Only tasks may change a due date.")
+        activity.due_at = _activity_due_at(updates["due_at"])
+    if "outcome" in updates:
+        raise HTTPException(status_code=422, detail="Contact outcomes are append-only; log a new contact attempt instead.")
+    for field in ("subject", "body_text", "channel"):
+        if field in updates:
+            setattr(activity, field, updates[field])
+    activity.updated_at = _now()
+    db.commit()
+    db.refresh(activity)
+    return _activity_out(activity)
+
+
 @router.get("/status")
 def prospecting_status(
     db: Session = Depends(get_db),
     _staff: models.AdminUser = Depends(require_staff()),
 ):
+    search_ready = bool(
+        PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED
+        and PROSPECTING_SEARCH_PROVIDER == "perplexity"
+        and PROSPECTING_SEARCH_API_KEY
+    )
+    search_disabled_reason = None
+    if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
+        search_disabled_reason = "Company web search is off by default. Owner/DPO and provider terms review are required before enabling it."
+    elif PROSPECTING_SEARCH_PROVIDER != "perplexity":
+        search_disabled_reason = "The configured web-search provider is not supported by this build."
+    elif not PROSPECTING_SEARCH_API_KEY:
+        search_disabled_reason = "A server-side web-search API key is not configured. Add it as a Railway secret; never send it from the browser."
     return {
         "crawl_enabled": bool(PEGTECH_PROSPECTING_CRAWL_ENABLED),
-        "provider": "PEGTech native public-page workflow",
-        "paid_provider_configured": False,
+        "web_search_enabled": bool(PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED),
+        "web_search_configured": bool(PROSPECTING_SEARCH_API_KEY),
+        "web_search_ready": search_ready,
+        "web_search_provider": PROSPECTING_SEARCH_PROVIDER,
+        "web_search_disabled_reason": search_disabled_reason,
+        "ai_research_ready": bool(ai_client.ai_status().get("ready")),
+        "provider": "PEGTech lead workspace with opt-in company web search",
+        "paid_provider_configured": bool(PROSPECTING_SEARCH_API_KEY),
         "source_count": db.query(models.ProspectingSource.id).count(),
         "approved_source_count": db.query(models.ProspectingSource.id).filter_by(status="approved").count(),
         "pending_source_count": db.query(models.ProspectingSource.id).filter_by(status="pending").count(),

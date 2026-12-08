@@ -164,7 +164,7 @@ def test_matching_unversioned_schema_is_stamped_without_losing_data(tmp_path):
         "ix_prospecting_runs_source_status", "ix_prospecting_runs_staff_created_at",
         "ix_prospecting_runs_status_created", "ix_prospecting_runs_status_lease",
     }.issubset(discovery_run_indexes)
-    assert revision == ("a6d9c0f3b271",)
+    assert revision == ("bc08d9e4a3f1",)
     assert "site_conversion_events" in table_names
     assert "notification_outbox" in table_names
     native_prospecting_tables = {
@@ -222,7 +222,7 @@ def test_migration_adopts_observed_nullable_legacy_schema_without_mutating_it(tm
             }
             assert set(columns).issubset(actual_columns)
 
-    assert revision == ("a6d9c0f3b271",)
+    assert revision == ("bc08d9e4a3f1",)
     native_prospecting_tables = {
         "prospecting_sources", "prospecting_source_reviews", "prospecting_discovery_runs",
         "prospecting_source_pages", "prospects", "prospect_suppressions",
@@ -295,7 +295,7 @@ def test_segment_company_migration_seeds_icps_and_backfills_existing_people(tmp_
         ).fetchall()
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
 
-    assert revision == ("a6d9c0f3b271",)
+    assert revision == ("bc08d9e4a3f1",)
     assert person[0] is not None
     assert company[:3] == ("Legacy Services Ltd", "legacy.example", "pending")
     assert "approved.example/directory/legacy" in company[3]

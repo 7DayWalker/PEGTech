@@ -1035,8 +1035,110 @@ class MessageLogOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# PEGTech-owned public-web prospecting (staff-only; no external prospecting API)
+# PEGTech-owned lead research (staff-only; external web search is opt-in)
 # ---------------------------------------------------------------------------
+class ProspectingWebSearchIn(BaseModel):
+    research_mode: Literal["prospects", "company", "competitors"] = "prospects"
+    segment_id: Optional[int] = Field(None, ge=1)
+    company_name: Optional[str] = Field(None, max_length=200)
+    market: str = Field(min_length=2, max_length=120)
+    country_code: str = Field(default="NG", min_length=2, max_length=2)
+    focus: Optional[str] = Field(None, max_length=200)
+    max_results: int = Field(default=8, ge=3, le=12)
+
+    @field_validator("market", "focus", "company_name")
+    @classmethod
+    def validate_company_search_terms(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if not value:
+            return None
+        if re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", value, re.I):
+            raise ValueError("Search only by business sector and market; do not enter personal contact details.")
+        if re.search(r"\b(email|phone|mobile|contact details|decision makers?|personal profiles?|people search)\b", value, re.I):
+            raise ValueError("This search is for companies only. Do not search for personal contact details or profiles.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_search_mode(self):
+        if self.research_mode == "prospects" and not self.segment_id:
+            raise ValueError("Select an active ICP when searching for potential customer companies.")
+        if self.research_mode in {"company", "competitors"} and not self.company_name:
+            raise ValueError("Enter a company name for company or competitor research.")
+        return self
+
+    @field_validator("country_code")
+    @classmethod
+    def normalize_search_country(cls, value: str) -> str:
+        value = value.strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", value):
+            raise ValueError("Country must be a two-letter ISO country code.")
+        return value
+
+
+class ProspectingActivityCreate(BaseModel):
+    entity_type: Literal["company", "person"]
+    entity_id: int = Field(ge=1)
+    activity_type: Literal["task", "draft", "contact_attempt", "note"]
+    channel: Optional[Literal["email", "phone", "whatsapp", "linkedin", "other"]] = None
+    subject: str = Field(min_length=1, max_length=255)
+    body_text: Optional[str] = Field(None, max_length=4000)
+    outcome: Optional[Literal["attempted", "connected", "no_answer", "replied", "meeting_requested", "declined", "opted_out"]] = None
+    due_at: Optional[datetime] = None
+
+    @field_validator("subject")
+    @classmethod
+    def trim_activity_subject(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A follow-up item must have a title.")
+        return value
+
+    @field_validator("body_text")
+    @classmethod
+    def trim_activity_body(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() or None if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_activity_fields(self):
+        if self.activity_type == "draft" and (not self.body_text or not self.channel):
+            raise ValueError("A message draft needs a channel and draft text.")
+        if self.activity_type == "contact_attempt" and (not self.channel or not self.outcome):
+            raise ValueError("A logged contact attempt needs a channel and outcome.")
+        if self.activity_type == "note" and not self.body_text:
+            raise ValueError("An internal note cannot be blank.")
+        if self.activity_type != "contact_attempt" and self.outcome:
+            raise ValueError("Only contact attempts may have an outcome.")
+        if self.activity_type != "task" and self.due_at:
+            raise ValueError("Only follow-up tasks may have a due date; drafts are never scheduled.")
+        return self
+
+
+class ProspectingActivityUpdate(BaseModel):
+    subject: Optional[str] = Field(None, min_length=1, max_length=255)
+    body_text: Optional[str] = Field(None, max_length=4000)
+    channel: Optional[Literal["email", "phone", "whatsapp", "linkedin", "other"]] = None
+    outcome: Optional[Literal["attempted", "connected", "no_answer", "replied", "meeting_requested", "declined", "opted_out"]] = None
+    due_at: Optional[datetime] = None
+    status: Optional[Literal["open", "done", "cancelled", "draft", "archived"]] = None
+
+    @field_validator("subject")
+    @classmethod
+    def trim_activity_update_subject(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("A follow-up item must have a title.")
+        return value
+
+    @field_validator("body_text")
+    @classmethod
+    def trim_activity_update_body(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() or None if value is not None else None
+
+
 class ProspectingSourceCreate(BaseModel):
     label: str = Field(min_length=2, max_length=160)
     origin_url: str = Field(min_length=8, max_length=500)
@@ -1168,7 +1270,7 @@ def _validate_public_evidence_url(value: Optional[str]) -> Optional[str]:
     """Validate a citation without fetching it; source approval is checked in the route."""
     if value is None:
         return None
-    from urllib.parse import parse_qsl, urlsplit
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     value = value.strip()
     try:
@@ -1179,6 +1281,12 @@ def _validate_public_evidence_url(value: Optional[str]) -> Optional[str]:
         raise ValueError("Source evidence links must be valid HTTPS URLs.")
     if parts.scheme.lower() != "https" or not host or parts.username or parts.password or parts.fragment or port not in (None, 443):
         raise ValueError("Source evidence links must be HTTPS URLs without credentials, fragments, or non-standard ports.")
+    decoded_resource = unquote(f"{parts.path}?{parts.query}")
+    if (
+        re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", decoded_resource, re.I)
+        or re.search(r"(?<![\w])\+?(?!\d{4}-\d{2}-\d{2}\b)\d[\d\s()./-]{7,}\d(?![\w])", decoded_resource)
+    ):
+        raise ValueError("Source evidence links cannot expose an email address or phone number in the URL.")
     if any(_sensitive_evidence_query_key(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)):
         raise ValueError("Source evidence links cannot include authentication, personal-data, or search query parameters.")
     return value
@@ -1242,6 +1350,8 @@ class ProspectCompanyCreate(BaseModel):
     country_code: Optional[str] = Field(None, min_length=2, max_length=2)
     source_urls: List[str] = Field(min_length=1, max_length=25)
     source_evidence: str = Field(min_length=10, max_length=4000)
+    fit_score: Optional[int] = Field(None, ge=0, le=100)
+    fit_notes: Optional[str] = Field(None, max_length=4000)
 
     @field_validator("company_name")
     @classmethod
@@ -1259,7 +1369,7 @@ class ProspectCompanyCreate(BaseModel):
             raise ValueError("Source evidence must contain at least ten non-space characters.")
         return value
 
-    @field_validator("company_domain", "industry", "description", "city", "region")
+    @field_validator("company_domain", "industry", "description", "city", "region", "fit_notes")
     @classmethod
     def trim_company_fields(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
