@@ -156,6 +156,7 @@ PEGTECH_PROSPECTING_CRAWL_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_CRAWL_ENA
 # General business discovery uses a search API only; it never fetches result
 # pages. Keep disabled until the owner/DPO and provider terms are reviewed.
 PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED")
+# Selects the provider-specific API adapter; the generic key must belong to it.
 PROSPECTING_SEARCH_PROVIDER = os.getenv("PEGTECH_PROSPECTING_SEARCH_PROVIDER", "perplexity").strip().lower()
 PROSPECTING_SEARCH_API_KEY = os.getenv("PEGTECH_PROSPECTING_SEARCH_API_KEY", "")
 PROSPECTING_MAX_WEB_SEARCH_RESULTS = 12

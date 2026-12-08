@@ -76,6 +76,51 @@ def test_search_request_matches_search_api_shape_and_keeps_key_server_side(monke
     assert results[0].title == "Example Company"
 
 
+def test_tavily_adapter_uses_basic_queries_and_normalizes_provider_results(monkeypatch):
+    monkeypatch.setattr(search, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setattr(search, "PROSPECTING_SEARCH_API_KEY", "unit-test-tavily-key")
+    captured = []
+
+    def fake_post(url, **kwargs):
+        captured.append((url, kwargs))
+        query = kwargs["json"]["query"]
+        slug = "schools" if query == "Lagos schools" else "private-education"
+        return FakeResponse(payload={
+            "results": [{
+                "title": f"{slug} business result",
+                "url": f"https://{slug}.example/about",
+                "content": "Business listing. Contact jane@school.example or call +1 212 555 0199.",
+                "published_date": "Tue, 11 Mar 2025 17:00:00 GMT",
+            }],
+        })
+
+    monkeypatch.setattr(search.httpx, "post", fake_post)
+    results = search.search_company_web(["Lagos schools", "private education providers"], "NG", max_results=8)
+
+    assert len(captured) == 2  # Tavily takes one query per request.
+    assert {url for url, _ in captured} == {"https://api.tavily.com/search"}
+    bodies = [kwargs["json"] for _, kwargs in captured]
+    assert {body["query"] for body in bodies} == {"Lagos schools", "private education providers"}
+    assert all(kwargs["headers"]["Authorization"] == "Bearer unit-test-tavily-key" for _, kwargs in captured)
+    assert all(body["search_depth"] == "basic" for body in bodies)
+    assert all(body["max_results"] == 4 for body in bodies)
+    assert all(body["country"] == "nigeria" for body in bodies)
+    assert all(body["include_answer"] is False and body["include_raw_content"] is False for body in bodies)
+    assert all("linkedin.com" in body["exclude_domains"] for body in bodies)
+    assert {result.domain for result in results} == {"schools.example", "private-education.example"}
+    assert all("[email hidden]" in result.snippet and "[phone hidden]" in result.snippet for result in results)
+    assert all(result.published_date == "Tue, 11 Mar 2025 17:00:00 GMT" for result in results)
+
+
+def test_search_fails_closed_for_unknown_provider(monkeypatch):
+    monkeypatch.setattr(search, "PROSPECTING_SEARCH_PROVIDER", "random-search-vendor")
+    monkeypatch.setattr(search, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(search.httpx, "post", lambda *_args, **_kwargs: pytest.fail("unsupported providers must not receive a request"))
+
+    with pytest.raises(search.WebSearchError, match="Supported providers: perplexity, tavily"):
+        search.search_company_web(["Lagos businesses"], "NG", 8)
+
+
 def test_search_fails_closed_without_a_provider_key(monkeypatch):
     monkeypatch.setattr(search, "PROSPECTING_SEARCH_PROVIDER", "perplexity")
     monkeypatch.setattr(search, "PROSPECTING_SEARCH_API_KEY", "")

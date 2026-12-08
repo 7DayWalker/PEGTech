@@ -49,6 +49,7 @@ type SearchStatus = {
   web_search_configured: boolean;
   web_search_ready: boolean;
   web_search_provider: string;
+  web_search_supported_providers: string[];
   web_search_disabled_reason?: string | null;
   ai_research_ready: boolean;
 };
@@ -220,7 +221,7 @@ export function ProspectingResearchPanel({
           <h2 className="mt-1 text-xl font-bold text-white">Research companies & discover prospects</h2>
           <p className="mt-1 max-w-3xl text-sm text-slate-400">Explore a company or competitor, then use an ICP to find potential customer businesses. AI query planning and fit triage are suggestions; this workflow does not search personal profiles, crawl pages, or find contact details.</p>
         </div>
-        <Badge variant={status?.web_search_ready ? "success" : "warning"}>{status?.web_search_ready ? "Web search ready" : "Search off / not configured"}</Badge>
+        <Badge variant={status?.web_search_ready ? "success" : "warning"}>{status?.web_search_ready ? `Web search ready · ${status.web_search_provider}` : "Search off / not configured"}</Badge>
       </div>
 
       <div className="mt-4 grid gap-2 lg:grid-cols-5" aria-label="Lead research steps">
@@ -236,7 +237,7 @@ export function ProspectingResearchPanel({
       {!status?.web_search_ready && (
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3 text-xs text-amber-100">
           <ShieldAlert size={15} className="mt-0.5 shrink-0" />
-          <div><strong>Search is fail-closed.</strong> {status?.web_search_disabled_reason || "The server has not reported web-search readiness yet."} The search provider key is never placed in browser code.</div>
+          <div><strong>Search is fail-closed.</strong> {status?.web_search_disabled_reason || "The server has not reported web-search readiness yet."} Supported providers: {status?.web_search_supported_providers?.join(", ") || "perplexity, tavily"}. Set <code>PEGTECH_PROSPECTING_SEARCH_PROVIDER</code> to match your API key provider, and keep the key in the server-side <code>PEGTECH_PROSPECTING_SEARCH_API_KEY</code> secret—never in browser code.</div>
         </div>
       )}
 

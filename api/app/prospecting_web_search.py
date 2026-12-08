@@ -7,12 +7,13 @@ record requires staff verification and an owner-approved source host.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from html import unescape
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 import httpx
@@ -29,6 +30,17 @@ logger = logging.getLogger("pegtech.prospecting.web_search")
 
 SEARCH_ENDPOINTS = {
     "perplexity": "https://api.perplexity.ai/search",
+    "tavily": "https://api.tavily.com/search",
+}
+# Tavily expects full lowercase country names; PEGTech's API/UI uses ISO codes.
+TAVILY_COUNTRY_NAMES = {
+    "NG": "nigeria",
+    "US": "united states",
+    "CA": "canada",
+    "GB": "united kingdom",
+    "GH": "ghana",
+    "KE": "kenya",
+    "ZA": "south africa",
 }
 # Do not treat social-network search results as a source for cold-person
 # prospecting. Search is company-level and does not access authenticated pages.
@@ -127,7 +139,7 @@ def normalize_results(raw_results: Any, max_results: int) -> list[SearchResult]:
             continue
         safe = _safe_search_url(item.get("url"))
         title = _clean_text(item.get("title"), 240)
-        snippet = _clean_text(item.get("snippet"), 900)
+        snippet = _clean_text(item.get("snippet") or item.get("content"), 900)
         if not safe or not title or safe[0] in seen:
             continue
         url, domain = safe
@@ -137,7 +149,7 @@ def normalize_results(raw_results: Any, max_results: int) -> list[SearchResult]:
             url=url,
             domain=domain,
             snippet=snippet,
-            published_date=_clean_text(item.get("date"), 32) or None,
+            published_date=_clean_text(item.get("date") or item.get("published_date"), 32) or None,
             last_updated=_clean_text(item.get("last_updated"), 32) or None,
         ))
         if len(results) >= max_results:
@@ -145,23 +157,8 @@ def normalize_results(raw_results: Any, max_results: int) -> list[SearchResult]:
     return results
 
 
-def search_company_web(queries: list[str], country_code: str, max_results: int) -> list[SearchResult]:
-    """Call the configured search API once; do not log query/result contents."""
-    if PROSPECTING_SEARCH_PROVIDER != "perplexity":
-        raise WebSearchError("The configured web-search provider is not supported by this build.")
-    if not PROSPECTING_SEARCH_API_KEY:
-        raise WebSearchError("Web search is not configured yet. Add the provider key to Railway as a secret environment variable.")
-    endpoint = SEARCH_ENDPOINTS.get(PROSPECTING_SEARCH_PROVIDER)
-    if not endpoint:
-        raise WebSearchError("The configured web-search provider is not supported by this build.")
-    payload: dict[str, Any] = {
-        "query": queries[0] if len(queries) == 1 else queries,
-        "search_type": "web",
-        "max_results": max(1, min(max_results, 12)),
-        "search_domain_filter": BLOCKED_DOMAIN_FILTERS,
-        "country": country_code.upper(),
-        "max_tokens_per_page": PROSPECTING_MAX_WEB_SEARCH_SNIPPET_TOKENS,
-    }
+def _provider_post_json(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
+    endpoint = SEARCH_ENDPOINTS[provider]
     try:
         response = httpx.post(
             endpoint,
@@ -177,19 +174,104 @@ def search_company_web(queries: list[str], country_code: str, max_results: int) 
         raise WebSearchError("The web-search provider timed out. No candidate was saved.") from exc
     except httpx.HTTPError as exc:
         raise WebSearchError("The web-search provider could not be reached. No candidate was saved.") from exc
+
     if response.status_code in (401, 403):
-        raise WebSearchError("The web-search provider rejected its configured credentials or plan. Check the key and account access in the provider dashboard.")
+        raise WebSearchError("The configured search provider rejected its credentials or plan. Check the key and account access in its dashboard.")
+    if response.status_code in (402, 432, 433):
+        raise WebSearchError("The search provider has no available credits or has reached its usage limit.")
     if response.status_code == 429:
         raise WebSearchError("The web-search provider rate limit was reached. Wait before trying again.")
     if response.status_code >= 500:
         raise WebSearchError("The web-search provider is temporarily unavailable. No candidate was saved.")
     if not response.is_success:
-        raise WebSearchError("The web-search request was not accepted. Review the market and search terms.")
+        raise WebSearchError("The web-search request was not accepted. Check the provider, country and search settings.")
     try:
         data = response.json()
     except (ValueError, json.JSONDecodeError) as exc:
         raise WebSearchError("The web-search provider returned an unreadable response.") from exc
-    return normalize_results(data.get("results") if isinstance(data, dict) else None, max_results)
+    if not isinstance(data, dict):
+        raise WebSearchError("The web-search provider returned an unreadable response.")
+    return data
+
+
+def _search_perplexity(queries: list[str], country_code: str, max_results: int) -> list[SearchResult]:
+    clean_queries = [query.strip() for query in queries if isinstance(query, str) and query.strip()][:5]
+    if not clean_queries:
+        raise WebSearchError("No company search terms were available. Review the market and ICP.")
+    limit = max(1, min(max_results, 12))
+    payload = {
+        "query": clean_queries[0] if len(clean_queries) == 1 else clean_queries,
+        "search_type": "web",
+        "max_results": limit,
+        "search_domain_filter": BLOCKED_DOMAIN_FILTERS,
+        "country": country_code.upper(),
+        "max_tokens_per_page": PROSPECTING_MAX_WEB_SEARCH_SNIPPET_TOKENS,
+    }
+    data = _provider_post_json("perplexity", payload)
+    return normalize_results(data.get("results"), limit)
+
+
+def _search_tavily(queries: list[str], country_code: str, max_results: int) -> list[SearchResult]:
+    """Tavily accepts one query per call, so fan out only over our capped query plan."""
+    clean_queries = [query.strip() for query in queries if isinstance(query, str) and query.strip()][:3]
+    if not clean_queries:
+        raise WebSearchError("No company search terms were available. Review the market and ICP.")
+    limit = max(1, min(max_results, 12))
+    per_query_limit = max(1, (limit + len(clean_queries) - 1) // len(clean_queries))
+    country = TAVILY_COUNTRY_NAMES.get(country_code.upper())
+    payloads: list[dict[str, Any]] = []
+    for query in clean_queries:
+        payload: dict[str, Any] = {
+            "query": query,
+            "search_depth": "basic",
+            "topic": "general",
+            "max_results": per_query_limit,
+            "include_answer": False,
+            "include_raw_content": False,
+            "include_published_date": True,
+            "exclude_domains": list(BLOCKED_HOSTS),
+            "auto_parameters": False,
+            "safe_search": True,
+        }
+        if country:
+            payload["country"] = country
+        payloads.append(payload)
+
+    # Bound fan-out to three calls and preserve query order in the merged result list.
+    with ThreadPoolExecutor(max_workers=len(payloads)) as executor:
+        responses = list(executor.map(lambda body: _provider_post_json("tavily", body), payloads))
+    raw_results: list[Any] = []
+    for data in responses:
+        provider_results = data.get("results")
+        if isinstance(provider_results, list):
+            raw_results.extend(provider_results)
+    return normalize_results(raw_results, limit)
+
+
+SearchAdapter = Callable[[list[str], str, int], list[SearchResult]]
+SEARCH_ADAPTERS: dict[str, SearchAdapter] = {
+    "perplexity": _search_perplexity,
+    "tavily": _search_tavily,
+}
+SUPPORTED_SEARCH_PROVIDERS = tuple(sorted(SEARCH_ADAPTERS))
+
+
+def is_supported_search_provider(provider: Optional[str] = None) -> bool:
+    """Whether this build has a request/response adapter for the provider."""
+    value = (provider if provider is not None else PROSPECTING_SEARCH_PROVIDER).strip().lower()
+    return value in SEARCH_ADAPTERS
+
+
+def search_company_web(queries: list[str], country_code: str, max_results: int) -> list[SearchResult]:
+    """Dispatch a provider-specific API adapter into PEGTech's normalized result format."""
+    provider = PROSPECTING_SEARCH_PROVIDER.strip().lower()
+    adapter = SEARCH_ADAPTERS.get(provider)
+    if adapter is None:
+        supported = ", ".join(SUPPORTED_SEARCH_PROVIDERS)
+        raise WebSearchError(f"Search provider '{provider or 'unset'}' is unsupported. Supported providers: {supported}.")
+    if not PROSPECTING_SEARCH_API_KEY.strip():
+        raise WebSearchError("Web search is not configured yet. Add the provider key to Railway as a secret environment variable.")
+    return adapter(queries, country_code, max_results)
 
 
 _QUERY_SYSTEM = (

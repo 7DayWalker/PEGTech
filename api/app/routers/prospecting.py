@@ -64,6 +64,8 @@ from app.prospecting_web_search import (
     plan_company_research_queries,
     score_company_results,
     search_company_web,
+    is_supported_search_provider,
+    SUPPORTED_SEARCH_PROVIDERS,
 )
 
 
@@ -1582,9 +1584,10 @@ def search_company_candidates(
     """Run one staff-triggered, company-only search; results are not persisted."""
     if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
         raise HTTPException(status_code=503, detail="AI company web search is disabled. It stays off until PEGTech reviews the search-provider terms and the DPO approves the data flow.")
-    if PROSPECTING_SEARCH_PROVIDER != "perplexity":
-        raise HTTPException(status_code=503, detail="The configured web-search provider is not supported by this build.")
-    if not PROSPECTING_SEARCH_API_KEY:
+    if not is_supported_search_provider(PROSPECTING_SEARCH_PROVIDER):
+        supported = ", ".join(SUPPORTED_SEARCH_PROVIDERS)
+        raise HTTPException(status_code=503, detail=f"Search provider '{PROSPECTING_SEARCH_PROVIDER}' is unsupported. Supported providers: {supported}.")
+    if not PROSPECTING_SEARCH_API_KEY.strip():
         raise HTTPException(status_code=503, detail="A server-side web-search provider key is not configured. Store the key as a Railway secret; do not send it from the browser or chat.")
     segment = _get_segment(
         db,
@@ -1813,26 +1816,27 @@ def prospecting_status(
 ):
     search_ready = bool(
         PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED
-        and PROSPECTING_SEARCH_PROVIDER == "perplexity"
-        and PROSPECTING_SEARCH_API_KEY
+        and is_supported_search_provider(PROSPECTING_SEARCH_PROVIDER)
+        and PROSPECTING_SEARCH_API_KEY.strip()
     )
     search_disabled_reason = None
     if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
         search_disabled_reason = "Company web search is off by default. Owner/DPO and provider terms review are required before enabling it."
-    elif PROSPECTING_SEARCH_PROVIDER != "perplexity":
-        search_disabled_reason = "The configured web-search provider is not supported by this build."
-    elif not PROSPECTING_SEARCH_API_KEY:
+    elif not is_supported_search_provider(PROSPECTING_SEARCH_PROVIDER):
+        supported = ", ".join(SUPPORTED_SEARCH_PROVIDERS)
+        search_disabled_reason = f"Search provider '{PROSPECTING_SEARCH_PROVIDER}' is unsupported. This build supports: {supported}."
+    elif not PROSPECTING_SEARCH_API_KEY.strip():
         search_disabled_reason = "A server-side web-search API key is not configured. Add it as a Railway secret; never send it from the browser."
     return {
         "crawl_enabled": bool(PEGTECH_PROSPECTING_CRAWL_ENABLED),
         "web_search_enabled": bool(PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED),
-        "web_search_configured": bool(PROSPECTING_SEARCH_API_KEY),
+        "web_search_configured": bool(PROSPECTING_SEARCH_API_KEY.strip()),
         "web_search_ready": search_ready,
         "web_search_provider": PROSPECTING_SEARCH_PROVIDER,
+        "web_search_supported_providers": list(SUPPORTED_SEARCH_PROVIDERS),
         "web_search_disabled_reason": search_disabled_reason,
         "ai_research_ready": bool(ai_client.ai_status().get("ready")),
         "provider": "PEGTech lead workspace with opt-in company web search",
-        "paid_provider_configured": bool(PROSPECTING_SEARCH_API_KEY),
         "source_count": db.query(models.ProspectingSource.id).count(),
         "approved_source_count": db.query(models.ProspectingSource.id).filter_by(status="approved").count(),
         "pending_source_count": db.query(models.ProspectingSource.id).filter_by(status="pending").count(),

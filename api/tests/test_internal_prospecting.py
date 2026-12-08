@@ -178,11 +178,27 @@ def test_native_status_is_internal_and_crawl_is_disabled_by_default(prospecting_
     assert response.json()["web_search_enabled"] is False
     assert response.json()["web_search_configured"] is False
     assert response.json()["web_search_ready"] is False
-    assert response.json()["paid_provider_configured"] is False
+    assert response.json()["web_search_supported_providers"] == ["perplexity", "tavily"]
     assert response.json()["automated_outreach"] is False
     assert response.json()["source_count"] == 0
     assert response.json()["suppression_retention_configured"] is False
     assert response.json()["suppression_retention_indefinite"] is False
+
+
+def test_status_readiness_is_provider_agnostic_but_rejects_unknown_provider(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, *_ = prospecting_app
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+
+    tavily_status = client.get("/api/admin/prospecting/status", headers=staff_headers).json()
+    assert tavily_status["web_search_ready"] is True
+    assert tavily_status["web_search_provider"] == "tavily"
+
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "unknown-provider")
+    unsupported_status = client.get("/api/admin/prospecting/status", headers=staff_headers).json()
+    assert unsupported_status["web_search_ready"] is False
+    assert "perplexity, tavily" in unsupported_status["web_search_disabled_reason"]
 
 
 def test_owner_approval_requires_terms_policy_and_permission_evidence(prospecting_app):

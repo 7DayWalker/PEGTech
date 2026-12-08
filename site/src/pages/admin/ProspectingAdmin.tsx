@@ -136,10 +136,10 @@ type AppStatus = {
   web_search_configured: boolean;
   web_search_ready: boolean;
   web_search_provider: string;
+  web_search_supported_providers: string[];
   web_search_disabled_reason?: string | null;
   ai_research_ready: boolean;
   provider: string;
-  paid_provider_configured: boolean;
   source_count: number;
   approved_source_count: number;
   pending_source_count: number;
