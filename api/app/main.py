@@ -19,7 +19,13 @@ class ImmutableStaticFiles(StaticFiles):
         return resp
 
 print("boot: importing app ...", flush=True)
-from app.config import ALLOWED_ORIGINS, APP_BUILD, validate_runtime_config
+from app.config import (
+    ALLOWED_ORIGINS,
+    APP_BUILD,
+    PEGTECH_PROSPECTING_CRAWL_ENABLED,
+    PROSPECTING_RETENTION_DAYS,
+    validate_runtime_config,
+)
 from app.db import assert_schema_ready, engine
 from app.origin_policy import origin_rejection
 
@@ -92,7 +98,7 @@ print("boot: startup sequence complete", flush=True)
 import importlib
 _routers = []
 for _mod_name in ("public", "admin", "clients", "projects", "leads",
-                  "campaigns", "bookings", "audit", "careers", "chat", "enquiries",
+                  "campaigns", "prospecting", "bookings", "audit", "careers", "chat", "enquiries",
                   "messaging", "webhooks", "media", "meetings"):
     try:
         _mod = importlib.import_module(f"app.routers.{_mod_name}")
@@ -146,12 +152,47 @@ async def _notification_outbox_loop():
         await asyncio.sleep(60)
 
 
+async def _prospecting_retention_loop():
+    from app.prospecting_retention import purge_expired_prospecting_data
+
+    while True:
+        try:
+            deleted = await asyncio.to_thread(purge_expired_prospecting_data)
+            if deleted is None:
+                await asyncio.sleep(60)
+                continue
+            total = sum(deleted.values())
+            if total:
+                print(f"prospecting retention: deleted {total} expired record(s)", flush=True)
+        except Exception as exc:
+            print(f"prospecting retention sweep failed: {exc}", flush=True)
+            await asyncio.sleep(60)
+            continue
+        await asyncio.sleep(24 * 60 * 60)
+
+
+async def _prospecting_discovery_loop():
+    from app.routers.prospecting import process_next_discovery_run
+
+    while True:
+        try:
+            processed = await asyncio.to_thread(process_next_discovery_run)
+        except Exception as exc:
+            print(f"prospecting discovery worker failed: {exc}", flush=True)
+            processed = False
+        if not processed:
+            await asyncio.sleep(3 if PEGTECH_PROSPECTING_CRAWL_ENABLED else 60)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     background_tasks = [
         asyncio.create_task(_conversion_analytics_retention_loop()),
         asyncio.create_task(_notification_outbox_loop()),
+        asyncio.create_task(_prospecting_discovery_loop()),
     ]
+    if PROSPECTING_RETENTION_DAYS > 0:
+        background_tasks.append(asyncio.create_task(_prospecting_retention_loop()))
     try:
         yield
     finally:

@@ -1,0 +1,1120 @@
+import csv
+from hashlib import sha256
+import io
+from urllib.robotparser import RobotFileParser
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app import models
+from app.db import Base, get_db
+from app.routers import prospecting
+from app.security import issue_token
+from app.prospecting_crawler import CrawlPolicyError, FetchResponse
+
+
+@pytest.fixture
+def prospecting_app(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr(prospecting, "SessionLocal", session_factory)
+
+    def override_get_db():
+        session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app = FastAPI()
+    app.include_router(prospecting.router)
+    app.dependency_overrides[get_db] = override_get_db
+    with session_factory() as db:
+        staff = models.AdminUser(email="staff@pegtech.test", password_hash="unused", name="Staff", role="staff", is_active=True)
+        owner = models.AdminUser(email="owner@pegtech.test", password_hash="unused", name="Owner", role="owner", is_active=True)
+        db.add_all([staff, owner])
+        db.commit()
+        db.refresh(staff)
+        db.refresh(owner)
+        staff_id, owner_id = staff.id, owner.id
+        segment_specs = [
+            ("education-providers", "Education providers", 2),
+            ("growing-startups", "Growing startups", 2),
+            ("sme-founders", "SME founders", 1),
+            ("mobile-first-businesses", "Mobile-first businesses", 2),
+            ("smb-saas-founders", "SMB SaaS Founders", 2),
+            ("smb-service-firms", "SMB service firms", 1),
+        ]
+        db.add_all([
+            models.ProspectingSegment(
+                slug=slug, name=name, description="Test ICP", offer="Test offer", pain_point="Test hypothesis",
+                criteria=["Evidence-backed fit"], reference_examples=["Illustrative archetype"],
+                target_markets={"pilot": [{"country_code": "NG", "cities": ["Lagos", "Abuja", "Port Harcourt"]}], "future": []},
+                priority_rank=priority, status="active",
+            )
+            for slug, name, priority in segment_specs
+        ])
+        db.commit()
+
+    staff_headers = {"X-Pegtech-Auth": issue_token("staff@pegtech.test", typ="staff", role="staff")}
+    owner_headers = {"X-Pegtech-Auth": issue_token("owner@pegtech.test", typ="staff", role="owner")}
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", False)
+    monkeypatch.setattr(prospecting, "check_rate_limit", lambda *_args, **_kwargs: (True, 0))
+
+    with TestClient(app) as client:
+        yield client, session_factory, staff_headers, owner_headers, staff_id, owner_id
+
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+def _source_payload(host="example.com"):
+    return {
+        "label": "Reviewed directory",
+        "origin_url": f"https://{host}",
+        "terms_url": f"https://{host}/terms",
+        "privacy_policy_url": f"https://{host}/privacy",
+    }
+
+
+def _prospecting_csv(*rows):
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=prospecting.PROSPECTING_CSV_COLUMNS)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({column: row.get(column, "") for column in prospecting.PROSPECTING_CSV_COLUMNS})
+    return stream.getvalue().encode("utf-8")
+
+
+def _csv_company_row(**overrides):
+    return {
+        "record_type": "company",
+        "company_name": "Acme Digital Ltd",
+        "company_domain": "acme.example",
+        "website_url": "https://acme.example",
+        "industry": "Professional services",
+        "city": "Lagos",
+        "region": "Lagos",
+        "country_code": "NG",
+        "source_url": "https://example.com/directory/acme",
+        "source_evidence": "The approved source lists the company name and website.",
+        "segment_slug": "sme-founders",
+        **overrides,
+    }
+
+
+def _csv_person_row(**overrides):
+    return {
+        "record_type": "person",
+        "company_name": "Acme Digital Ltd",
+        "company_domain": "acme.example",
+        "person_name": "Jane Example",
+        "job_title": "Founder",
+        "email": "jane@acme.example",
+        "email_publication_confirmed": "true",
+        "email_source_url": "https://example.com/directory/acme",
+        "profile_url": "https://example.com/directory/acme/jane",
+        "source_url": "https://example.com/directory/acme",
+        "source_evidence": "The approved page explicitly lists Jane and the email address.",
+        **overrides,
+    }
+
+
+def _approval_payload():
+    return {
+        "public_source_use_permitted": True,
+        "terms_reviewed": True,
+        "privacy_policy_reviewed": True,
+        "permission_basis_evidence": "Terms clause 4 expressly permits this limited directory research use.",
+        "terms_review_evidence": "Reviewed the current terms at the recorded terms URL on 2026-10-26.",
+        "policy_review_evidence": "Reviewed the privacy notice and documented the permitted processing purpose.",
+        "approval_note": "Approved for limited internal review only.",
+    }
+
+
+def _add_approved_source(client, owner_headers, host="example.com"):
+    created = client.post("/api/admin/prospecting/sources", headers=owner_headers, json=_source_payload(host))
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+    approved = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=owner_headers,
+        json=_approval_payload(),
+    )
+    assert approved.status_code == 200, approved.text
+    return source_id
+
+
+def _robots_allow_all():
+    parser = RobotFileParser()
+    parser.parse(["User-agent: *", "Allow: /"])
+    return parser, "available", 0.0
+
+
+def _record_attempt(db, source, run=None):
+    source.last_request_at = prospecting._now()
+    if run is not None:
+        run.worker_lease_until = prospecting._now() + prospecting.timedelta(seconds=prospecting.SOURCE_LOCK_SECONDS)
+        source.crawl_lock_until = run.worker_lease_until
+    db.commit()
+    db.refresh(source)
+
+
+def test_native_status_is_internal_and_crawl_is_disabled_by_default(prospecting_app):
+    client, _session_factory, staff_headers, *_ = prospecting_app
+    response = client.get("/api/admin/prospecting/status", headers=staff_headers)
+    assert response.status_code == 200
+    assert response.json()["crawl_enabled"] is False
+    assert response.json()["provider"] == "PEGTech native public-page workflow"
+    assert response.json()["paid_provider_configured"] is False
+    assert response.json()["automated_outreach"] is False
+    assert response.json()["source_count"] == 0
+    assert response.json()["suppression_retention_configured"] is False
+    assert response.json()["suppression_retention_indefinite"] is False
+
+
+def test_owner_approval_requires_terms_policy_and_permission_evidence(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    created = client.post("/api/admin/prospecting/sources", headers=staff_headers, json=_source_payload())
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+    assert created.json()["status"] == "pending"
+
+    # Staff may propose a source but cannot approve it.
+    denied = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=staff_headers,
+        json=_approval_payload(),
+    )
+    assert denied.status_code == 403
+
+    missing_confirmation = _approval_payload()
+    missing_confirmation["privacy_policy_reviewed"] = False
+    rejected = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=owner_headers,
+        json=missing_confirmation,
+    )
+    assert rejected.status_code == 422
+    assert "permission, terms, and privacy/policy" in rejected.text
+
+    approved = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=owner_headers,
+        json=_approval_payload(),
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["use_permitted"] is True
+    assert approved.json()["approved_by_id"] is not None
+    assert [entry["decision"] for entry in approved.json()["review_history"]] == ["approved"]
+    approved_record = client.get("/api/admin/prospecting/sources", headers=staff_headers).json()[0]
+    assert len(approved_record["review_history"]) == 1
+    assert approved_record["review_history"][0]["decision"] == "approved"
+
+    paused = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/pause",
+        headers=owner_headers,
+        json={"note": "Terms changed; pause pending review."},
+    )
+    assert paused.status_code == 200
+    assert paused.json()["status"] == "paused"
+    assert paused.json()["use_permitted"] is False
+    assert paused.json()["approval_note"] == "Approved for limited internal review only."
+    assert paused.json()["decision_note"] == "Terms changed; pause pending review."
+    assert [entry["decision"] for entry in paused.json()["review_history"]] == ["paused"]
+    history = client.get("/api/admin/prospecting/sources", headers=staff_headers).json()[0]["review_history"]
+    assert [entry["decision"] for entry in history] == ["paused", "approved"]
+
+
+def test_source_registry_rejects_plain_http_private_and_duplicate_hosts(prospecting_app):
+    client, _session_factory, staff_headers, *_ = prospecting_app
+    http_source = _source_payload()
+    http_source["origin_url"] = "http://example.com"
+    assert client.post("/api/admin/prospecting/sources", headers=staff_headers, json=http_source).status_code == 422
+
+    private_source = _source_payload("127.0.0.1")
+    assert client.post("/api/admin/prospecting/sources", headers=staff_headers, json=private_source).status_code == 422
+
+    created = client.post("/api/admin/prospecting/sources", headers=staff_headers, json=_source_payload())
+    assert created.status_code == 201
+    duplicate = client.post("/api/admin/prospecting/sources", headers=staff_headers, json=_source_payload())
+    assert duplicate.status_code == 409
+
+
+def test_crawl_stays_disabled_even_for_an_approved_source(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: pytest.fail("must not fetch when disabled"))
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert response.status_code == 503
+    assert "PEGTECH_PROSPECTING_CRAWL_ENABLED" in response.text
+
+
+def test_discovery_only_fetches_selected_same_host_pages_and_stages_published_emails(prospecting_app, monkeypatch):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    robots_calls = []
+    monkeypatch.setattr(prospecting, "load_robots", lambda origin: (robots_calls.append(origin), _robots_allow_all())[1])
+    monkeypatch.setattr(prospecting, "wait_between_requests", lambda _delay: None)
+    monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
+    page_html = b"""<!doctype html><html><head><title>Acme Directory Page</title>
+    <script type=\"application/ld+json\">{"@context":"https://schema.org","@type":"Person","name":"Jane Doe","email":"jane@example.com","jobTitle":"Founder","worksFor":{"@type":"Organization","name":"Acme Ltd"}}</script>
+    </head><body><a href=\"mailto:team@example.com\">Contact</a>
+    <p>blocked@example.com is listed for opt-out testing.</p></body></html>"""
+    monkeypatch.setattr(
+        prospecting,
+        "fetch_https",
+        lambda _url, **_kwargs: FetchResponse(
+            status=200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            body=page_html,
+        ),
+    )
+
+    suppression = client.post(
+        "/api/admin/prospecting/suppressions",
+        headers=staff_headers,
+        json={"email": "blocked@example.com", "reason": "Prior refusal", "evidence": "Contact previously opted out."},
+    )
+    assert suppression.status_code == 201
+    existing_company = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Acme Ltd",
+        "source_urls": ["https://example.com/company/acme"],
+        "source_evidence": "The approved directory lists Acme Ltd as a local business.",
+    })
+    assert existing_company.status_code == 201, existing_company.text
+    run_response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert run_response.status_code == 202, run_response.text
+    queued = run_response.json()
+    assert queued["status"] == "queued"
+    assert queued["pages_requested"] == 1
+    assert queued["pages"] == []
+    assert robots_calls == []
+    duplicate_run = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert duplicate_run.status_code == 429
+    assert robots_calls == []
+    assert prospecting.process_next_discovery_run() is True
+    assert robots_calls == ["https://example.com"]
+    run = client.get(f"/api/admin/prospecting/runs/{queued['id']}", headers=staff_headers).json()
+    assert run["status"] == "complete"
+    assert run["pages_requested"] == 1
+    assert run["pages_fetched"] == 1
+    assert run["prospects_staged"] == 2
+    assert run["suppressed_skipped"] == 1
+    assert run["pages"][0]["title"] == "Acme Directory Page"
+    assert run["pages"][0]["content_sha256"]
+    assert "body" not in run["pages"][0]
+    company_history = client.get(
+        f"/api/admin/prospecting/events?entity_type=company&entity_id={existing_company.json()['id']}",
+        headers=staff_headers,
+    ).json()
+    assert [event["event_type"] for event in company_history["items"]] == ["source_updated", "created"]
+
+    prospects = client.get("/api/admin/prospecting/prospects", headers=staff_headers).json()
+    assert prospects["total"] == 2
+    by_email = {item["email"]: item for item in prospects["items"]}
+    assert set(by_email) == {"jane@example.com", "team@example.com"}
+    assert by_email["jane@example.com"]["full_name"] == "Jane Doe"
+    assert by_email["jane@example.com"]["job_title"] == "Founder"
+    assert by_email["jane@example.com"]["company_name"] == "Acme Ltd"
+    assert by_email["jane@example.com"]["review_status"] == "pending"
+    assert by_email["jane@example.com"]["email_source_url"] == "https://example.com/contact"
+    with session_factory() as db:
+        source = db.get(models.ProspectingSource, source_id)
+        page = db.query(models.ProspectingSourcePage).filter_by(run_id=run["id"]).one()
+        assert source.last_request_at is not None
+        assert page.content_sha256 == sha256(page_html).hexdigest()
+        assert page.fetch_error is None
+
+
+def test_crawler_does_not_create_a_company_from_person_company_text_alone(prospecting_app, monkeypatch):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "load_robots", lambda _origin: _robots_allow_all())
+    monkeypatch.setattr(prospecting, "wait_between_requests", lambda _delay: None)
+    monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
+    page_html = b"""<html><head><title>Directory page</title>
+    <script type=\"application/ld+json\">{"@context":"https://schema.org","@type":"Person","name":"Jane Doe","email":"jane@acme.example","worksFor":{"@type":"Organization","name":"Acme Ltd"}}</script>
+    </head><body></body></html>"""
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: FetchResponse(
+        status=200,
+        headers={"content-type": "text/html; charset=utf-8"},
+        body=page_html,
+    ))
+    queued = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert queued.status_code == 202
+    assert prospecting.process_next_discovery_run() is True
+    run = client.get(f"/api/admin/prospecting/runs/{queued.json()['id']}", headers=staff_headers).json()
+    assert run["status"] == "complete" and run["prospects_staged"] == 1
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+        person = db.query(models.Prospect).one()
+        assert person.company_id is None
+        assert person.company_name == "Acme Ltd"
+
+
+def test_cross_host_urls_are_rejected_before_any_network_call(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: pytest.fail("no external fetch expected"))
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://not-example.com/contact"]},
+    )
+    assert response.status_code == 422
+    assert "exact HTTPS hostname" in response.text
+    secret_url = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact?token=should-not-be-stored"]},
+    )
+    assert secret_url.status_code == 422
+    assert "secret, personal-data, or search query parameters" in secret_url.text
+
+
+def test_robots_disallow_records_audit_and_never_fetches_page(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    parser = RobotFileParser()
+    parser.parse(["User-agent: *", "Disallow: /private"])
+    monkeypatch.setattr(prospecting, "load_robots", lambda _origin: (parser, "available", 0.0))
+    monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: pytest.fail("robots disallows this page"))
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/private/contact"]},
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert prospecting.process_next_discovery_run() is True
+    run = client.get(f"/api/admin/prospecting/runs/{response.json()['id']}", headers=staff_headers).json()
+    assert run["status"] == "blocked_by_robots"
+    assert run["pages_fetched"] == 0
+    assert "Disallowed" in run["pages"][0]["fetch_error"]
+
+
+def test_robots_fetch_failure_fails_closed_without_fetching_pages(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
+    monkeypatch.setattr(prospecting, "load_robots", lambda _origin: (_ for _ in ()).throw(CrawlPolicyError("robots denied or unavailable")))
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: pytest.fail("no page fetch after robots failure"))
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert prospecting.process_next_discovery_run() is True
+    run = client.get(f"/api/admin/prospecting/runs/{response.json()['id']}", headers=staff_headers).json()
+    assert run["status"] == "blocked"
+    assert run["robots_status"] == "blocked"
+    assert run["pages"] == []
+
+
+def test_queued_run_is_blocked_if_crawl_gate_is_disabled_before_worker_claim(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    queued = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert queued.status_code == 202
+
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", False)
+    monkeypatch.setattr(prospecting, "load_robots", lambda *_args: pytest.fail("must not fetch after the crawl gate is disabled"))
+    assert prospecting.process_next_discovery_run() is True
+    run = client.get(f"/api/admin/prospecting/runs/{queued.json()['id']}", headers=staff_headers).json()
+    assert run["status"] == "blocked"
+    assert "crawl gate is disabled" in run["error"]
+    assert run["pages"] == []
+
+
+def test_expired_worker_lease_fails_run_and_releases_source_lock(prospecting_app):
+    _client, session_factory, *_ = prospecting_app
+    expired = prospecting._now() - prospecting.timedelta(seconds=10)
+    with session_factory() as db:
+        source = models.ProspectingSource(
+            label="Reviewed directory", origin_url="https://example.com", hostname="example.com",
+            use_permitted=True, status="approved", crawl_lock_until=expired,
+        )
+        db.add(source)
+        db.flush()
+        run = models.ProspectingDiscoveryRun(
+            source_id=source.id, page_urls=["https://example.com/contact"], pages_requested=1,
+            status="running", worker_lease_until=expired,
+        )
+        db.add(run)
+        db.commit()
+        run_id, source_id = run.id, source.id
+
+    assert prospecting.process_next_discovery_run() is True
+    with session_factory() as db:
+        run = db.get(models.ProspectingDiscoveryRun, run_id)
+        source = db.get(models.ProspectingSource, source_id)
+        assert run.status == "failed"
+        assert run.worker_lease_until is None
+        assert "stopped before this run completed" in run.error
+        assert source.crawl_lock_until is None
+
+
+def test_source_pause_blocks_new_runs_and_source_rejection_is_audited(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    paused = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/pause",
+        headers=owner_headers,
+        json={"note": "Policy review update needed."},
+    )
+    assert paused.status_code == 200
+    blocked = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert blocked.status_code == 409
+    reapprove = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=owner_headers,
+        json=_approval_payload(),
+    )
+    assert reapprove.status_code == 200
+    rejected = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/reject",
+        headers=owner_headers,
+        json={"note": "Current terms do not permit the intended use."},
+    )
+    assert rejected.status_code == 409
+    assert client.get("/api/admin/prospecting/sources", headers=staff_headers).json()[0]["status"] == "approved"
+
+
+def test_review_and_opt_out_create_a_global_local_suppression(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
+    _add_approved_source(client, owner_headers)
+    with session_factory() as db:
+        prospect = models.Prospect(
+            dedupe_key=sha256(b"email:person@example.com").hexdigest(),
+            full_name="Alex Example",
+            email="person@example.com",
+            email_source_url="https://example.com/contact",
+            source_urls=["https://example.com/contact"],
+            source_evidence="Email address was published on this source-approved page; human verification is pending.",
+            review_status="pending",
+            fit_status="pending",
+        )
+        db.add(prospect)
+        db.commit()
+        prospect_id = prospect.id
+
+    missing_note = client.put(
+        f"/api/admin/prospecting/prospects/{prospect_id}/review",
+        headers=staff_headers,
+        json={"review_status": "approved"},
+    )
+    assert missing_note.status_code == 422
+
+    approved = client.put(
+        f"/api/admin/prospecting/prospects/{prospect_id}/review",
+        headers=staff_headers,
+        json={"review_status": "approved", "review_note": "Verified against source page.", "fit_status": "fit", "fit_score": 90},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["reviewed_by_id"] == staff_id
+    assert approved.json()["fit_status"] == "fit"
+
+    opted_out = client.put(
+        f"/api/admin/prospecting/prospects/{prospect_id}/review",
+        headers=staff_headers,
+        json={"opted_out": True, "review_note": "Contact asked PEGTech not to contact them."},
+    )
+    assert opted_out.status_code == 200
+    assert opted_out.json()["opted_out"] is True
+    cannot_clear = client.put(
+        f"/api/admin/prospecting/prospects/{prospect_id}/review",
+        headers=staff_headers,
+        json={"opted_out": False},
+    )
+    assert cannot_clear.status_code == 409
+    suppressions = client.get("/api/admin/prospecting/suppressions", headers=staff_headers).json()
+    assert suppressions["total"] == 1
+    assert suppressions["items"][0]["email"] == "person@example.com"
+
+    duplicate = client.post(
+        "/api/admin/prospecting/suppressions",
+        headers=staff_headers,
+        json={"email": "PERSON@example.com", "reason": "Prior refusal", "evidence": "Recorded refusal in review."},
+    )
+    assert duplicate.status_code == 201
+    assert duplicate.json()["already_present"] is True
+
+
+def test_suppression_requires_exactly_one_identifier_and_nonblank_evidence(prospecting_app):
+    client, _session_factory, staff_headers, *_ = prospecting_app
+    no_identifier = client.post(
+        "/api/admin/prospecting/suppressions",
+        headers=staff_headers,
+        json={"reason": "Refusal", "evidence": "User requested suppression."},
+    )
+    assert no_identifier.status_code == 422
+    both_identifiers = client.post(
+        "/api/admin/prospecting/suppressions",
+        headers=staff_headers,
+        json={"email": "person@example.com", "company_domain": "example.com", "reason": "Refusal", "evidence": "User requested suppression."},
+    )
+    assert both_identifiers.status_code == 422
+    whitespace = client.post(
+        "/api/admin/prospecting/suppressions",
+        headers=staff_headers,
+        json={"email": "person@example.com", "reason": "   ", "evidence": "   "},
+    )
+    assert whitespace.status_code == 422
+
+
+def test_rate_limit_returns_retry_after(prospecting_app, monkeypatch):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "check_rate_limit", lambda *_args, **_kwargs: (False, 17))
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/discover",
+        headers=staff_headers,
+        json={"page_urls": ["https://example.com/contact"]},
+    )
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "17"
+
+
+def test_crawler_rejects_private_ip_resolution(monkeypatch):
+    from app import prospecting_crawler
+
+    monkeypatch.setattr(
+        prospecting_crawler.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(None, None, None, None, ("127.0.0.1", 443))],
+    )
+    with pytest.raises(prospecting_crawler.CrawlPolicyError):
+        prospecting_crawler._public_ip_for("example.com")
+
+
+def test_profile_url_schema_does_not_accept_non_https_links():
+    from app.schemas import ProspectReviewIn
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ProspectReviewIn(profile_url="javascript:alert(1)")
+
+
+def test_empty_and_whitespace_source_reviews_do_not_approve(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    created = client.post("/api/admin/prospecting/sources", headers=staff_headers, json=_source_payload())
+    source_id = created.json()["id"]
+    payload = _approval_payload()
+    payload["terms_review_evidence"] = "         "
+    response = client.post(
+        f"/api/admin/prospecting/sources/{source_id}/approve",
+        headers=owner_headers,
+        json=payload,
+    )
+    assert response.status_code == 422
+    source = client.get("/api/admin/prospecting/sources", headers=staff_headers).json()[0]
+    assert source["status"] == "pending"
+
+
+def test_segments_are_staff_only_and_include_all_six_prioritized_icps(prospecting_app):
+    client, _session_factory, staff_headers, *_ = prospecting_app
+    assert client.get("/api/admin/prospecting/segments").status_code == 401
+    response = client.get("/api/admin/prospecting/segments", headers=staff_headers)
+    assert response.status_code == 200
+    assert {row["name"] for row in response.json()} == {
+        "Education providers", "Growing startups", "SME founders",
+        "Mobile-first businesses", "SMB SaaS Founders", "SMB service firms",
+    }
+    priorities = {row["slug"]: row["priority_rank"] for row in response.json()}
+    assert priorities["sme-founders"] == priorities["smb-service-firms"] == 1
+    pilot = next(row for row in response.json() if row["slug"] == "sme-founders")["target_markets"]["pilot"][0]
+    assert pilot["cities"] == ["Lagos", "Abuja", "Port Harcourt"]
+
+
+def test_company_record_requires_owner_approved_source_and_keeps_company_separate(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
+    segment_id = next(row["id"] for row in client.get("/api/admin/prospecting/segments", headers=staff_headers).json() if row["slug"] == "sme-founders")
+    payload = {
+        "company_name": "Sample Services Ltd",
+        "segment_id": segment_id,
+        "website_url": "https://sample-services.example",
+        "industry": "Professional services",
+        "city": "Lagos",
+        "region": "Lagos",
+        "country_code": "NG",
+        "source_urls": ["https://example.com/directory/sample-services"],
+        "source_evidence": "The listing names the company and states it provides services in Lagos.",
+    }
+    blocked = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
+    assert blocked.status_code == 409
+
+    source_id = _add_approved_source(client, owner_headers)
+    created = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
+    assert created.status_code == 201, created.text
+    company = created.json()
+    assert company["company_name"] == "Sample Services Ltd"
+    assert company["company_domain"] == "sample-services.example"
+    assert company["segment_id"] == segment_id
+    assert company["review_status"] == "pending"
+    assert company["people_count"] == 0
+    assert company["created_by_id"] == staff_id
+    history = client.get(
+        f"/api/admin/prospecting/events?entity_type=company&entity_id={company['id']}",
+        headers=staff_headers,
+    )
+    assert history.status_code == 200
+    assert history.json()["total"] == 1
+    created_event = history.json()["items"][0]
+    assert created_event["event_type"] == "created"
+    assert created_event["actor_id"] == staff_id
+    assert created_event["after_state"] == {
+        "review_status": "pending", "fit_status": "pending", "fit_score": None, "opted_out": False,
+    }
+    assert "company_name" not in created_event["after_state"]
+    duplicate = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
+    assert duplicate.status_code == 409
+
+    wrong_source = {**payload, "company_name": "Another Services Ltd", "source_urls": ["https://other.example/directory/company"]}
+    assert client.post("/api/admin/prospecting/companies", headers=staff_headers, json=wrong_source).status_code == 409
+
+    listed = client.get("/api/admin/prospecting/companies?segment_id=" + str(segment_id), headers=staff_headers)
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["source_urls"] == payload["source_urls"]
+    assert source_id > 0
+
+
+def test_person_email_requires_explicit_publication_evidence_and_company_link(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
+    _add_approved_source(client, owner_headers)
+    segment_id = next(row["id"] for row in client.get("/api/admin/prospecting/segments", headers=staff_headers).json() if row["slug"] == "smb-service-firms")
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Cited Company",
+        "segment_id": segment_id,
+        "website_url": "https://cited-company.example",
+        "industry": "Technology services",
+        "city": "Abuja",
+        "country_code": "NG",
+        "source_urls": ["https://example.com/company/cited"],
+        "source_evidence": "The approved directory lists this company and its Abuja location.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+
+    no_email_source = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": company["id"],
+        "full_name": "Ada Example",
+        "job_title": "Founder",
+        "email": "ada@cited-company.example",
+        "email_source_url": "https://example.com/company/cited/person",
+        "source_urls": ["https://example.com/company/cited/person"],
+        "source_evidence": "The page lists the person and company contact details.",
+    })
+    assert no_email_source.status_code == 422
+    assert "explicitly publishes" in no_email_source.text
+
+    missing_company = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": 9999,
+        "full_name": "Ada Example",
+        "source_urls": ["https://example.com/company/cited/person"],
+        "source_evidence": "The page lists the decision-maker and their role.",
+    })
+    assert missing_company.status_code == 404
+
+    person_payload = {
+        "company_id": company["id"],
+        "full_name": "Ada Example",
+        "job_title": "Founder",
+        "email": "ada@cited-company.example",
+        "email_source_url": "https://example.com/company/cited/person",
+        "email_publication_confirmed": True,
+        "source_urls": ["https://example.com/company/cited/person"],
+        "source_evidence": "The page lists the person's name, founder title and email address.",
+    }
+    created = client.post("/api/admin/prospecting/people", headers=staff_headers, json=person_payload)
+    assert created.status_code == 201, created.text
+    person = created.json()
+    assert person["company_id"] == company["id"]
+    assert person["company_name"] == company["company_name"]
+    assert person["company_city"] == "Abuja"
+    assert person["email_source_url"] == person_payload["email_source_url"]
+    assert person["review_status"] == "pending"
+    assert person["created_by_id"] == staff_id
+    person_history = client.get(
+        f"/api/admin/prospecting/events?entity_type=person&entity_id={person['id']}",
+        headers=staff_headers,
+    ).json()
+    assert person_history["total"] == 1
+    assert person_history["items"][0]["event_type"] == "created"
+    assert person_history["items"][0]["actor_id"] == staff_id
+    assert person_history["items"][0]["after_state"]["opted_out"] is False
+    assert "email" not in person_history["items"][0]["after_state"]
+
+    changed_email_without_attestation = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
+        "email": "ada.new@cited-company.example",
+        "email_source_url": "https://example.com/company/cited/person",
+        "source_urls": ["https://example.com/company/cited/person"],
+    })
+    assert changed_email_without_attestation.status_code == 422
+    changed_email_wrong_host = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
+        "email": "ada.new@cited-company.example",
+        "email_source_url": "https://other.example/person",
+        "email_publication_confirmed": True,
+        "source_urls": ["https://other.example/person"],
+    })
+    assert changed_email_wrong_host.status_code == 409
+
+    reviewed = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
+        "review_status": "approved",
+        "review_note": "Verified the name, title and exact published email citation.",
+    })
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["review_status"] == "approved"
+
+    company_optout = client.put(f"/api/admin/prospecting/companies/{company['id']}/review", headers=staff_headers, json={
+        "opted_out": True,
+        "review_note": "The company requested no further contact.",
+    })
+    assert company_optout.status_code == 200, company_optout.text
+    assert company_optout.json()["opted_out"] is True
+    people = client.get(f"/api/admin/prospecting/people?company_id={company['id']}", headers=staff_headers).json()
+    assert people["items"][0]["opted_out"] is True
+    suppressions = client.get("/api/admin/prospecting/suppressions", headers=staff_headers).json()["items"]
+    assert any(row["company_domain"] == "cited-company.example" for row in suppressions)
+    assert any(row["email"] == "ada@cited-company.example" for row in suppressions)
+
+
+def test_company_and_person_review_cannot_approve_after_source_is_paused(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    source_id = _add_approved_source(client, owner_headers)
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Paused-source company",
+        "source_urls": ["https://example.com/company/paused"],
+        "source_evidence": "The page lists this company and a public business description.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+    paused = client.post(f"/api/admin/prospecting/sources/{source_id}/pause", headers=owner_headers, json={"note": "Re-review required before further use."})
+    assert paused.status_code == 200
+    review = client.put(f"/api/admin/prospecting/companies/{company['id']}/review", headers=staff_headers, json={
+        "review_status": "approved",
+        "review_note": "Company data checked.",
+    })
+    assert review.status_code == 409
+
+
+def test_company_domain_suppression_blocks_people_and_qualification(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    source_url = "https://example.com/company/restricted"
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Restricted Domain Company",
+        "company_domain": "restricted.example",
+        "source_urls": [source_url],
+        "source_evidence": "The approved directory lists this company and its website domain.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+
+    person_response = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": company["id"],
+        "full_name": "Existing Decision Maker",
+        "source_urls": [source_url],
+        "source_evidence": "The approved directory lists this person at the company.",
+    })
+    assert person_response.status_code == 201, person_response.text
+    person = person_response.json()
+    # Exercise the linked-company lookup for older records that lack a copied domain.
+    with session_factory() as db:
+        stored_person = db.get(models.Prospect, person["id"])
+        stored_person.company_domain = None
+        db.commit()
+
+    suppression = client.post("/api/admin/prospecting/suppressions", headers=staff_headers, json={
+        "company_domain": "restricted.example",
+        "reason": "Company-level suppression",
+        "evidence": "PEGTech recorded a request not to prospect this company domain.",
+    })
+    assert suppression.status_code == 201, suppression.text
+    existing_person = client.get(
+        f"/api/admin/prospecting/people?company_id={company['id']}", headers=staff_headers
+    ).json()["items"][0]
+    assert existing_person["opted_out"] is True
+    assert client.get(
+        f"/api/admin/prospecting/events?entity_type=company&entity_id={company['id']}",
+        headers=staff_headers,
+    ).json()["items"][0]["event_type"] == "suppressed"
+    assert client.get(
+        f"/api/admin/prospecting/events?entity_type=person&entity_id={person['id']}",
+        headers=staff_headers,
+    ).json()["items"][0]["event_type"] == "suppressed"
+
+    new_person = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": company["id"],
+        "full_name": "New Decision Maker",
+        "source_urls": [source_url],
+        "source_evidence": "The approved directory lists this other person at the company.",
+    })
+    assert new_person.status_code == 409
+    assert "opted out" in new_person.text
+
+    company_approval = client.put(f"/api/admin/prospecting/companies/{company['id']}/review", headers=staff_headers, json={
+        "review_status": "approved",
+        "review_note": "Reviewed the source and company record.",
+    })
+    assert company_approval.status_code == 409
+    assert "suppression ledger" in company_approval.text
+
+    with session_factory() as db:
+        unlinked = models.Prospect(
+            dedupe_key=sha256(b"person:unlinked:restricted").hexdigest(),
+            full_name="Unlinked Decision Maker",
+            source_urls=[source_url],
+            source_evidence="The approved directory lists this person and company relationship.",
+            review_status="pending",
+            fit_status="pending",
+            opted_out=False,
+        )
+        db.add(unlinked)
+        db.commit()
+        unlinked_id = unlinked.id
+
+    company_link = client.put(
+        f"/api/admin/prospecting/people/{unlinked_id}/review",
+        headers=staff_headers,
+        json={"company_id": company["id"]},
+    )
+    assert company_link.status_code == 409
+
+    stored_domain = client.put(
+        f"/api/admin/prospecting/people/{unlinked_id}/review",
+        headers=staff_headers,
+        json={"company_domain": "restricted.example"},
+    )
+    assert stored_domain.status_code == 409
+
+
+def test_csv_import_preview_is_atomic_provenance_checked_and_human_review_only(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
+    _add_approved_source(client, owner_headers)
+    # A person row may precede the company row in the file; the importer plans
+    # companies first, but does not create a company from a person's text alone.
+    raw_csv = _prospecting_csv(_csv_person_row(), _csv_company_row())
+
+    template = client.get("/api/admin/prospecting/imports/template", headers=staff_headers)
+    assert template.status_code == 200
+    assert "record_type" in template.text and "email_publication_confirmed" in template.text
+    assert client.get("/api/admin/prospecting/imports/template").status_code == 401
+
+    preview = client.post(
+        "/api/admin/prospecting/imports/preview",
+        headers=staff_headers,
+        files={"file": ("prospects.csv", raw_csv, "text/csv")},
+    )
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()
+    assert preview_data["total_rows"] == 2
+    assert preview_data["companies_to_import"] == 1
+    assert preview_data["people_to_import"] == 1
+    assert preview_data["error_count"] == 0
+    assert preview_data["preview_token"]
+    assert all(row["status"] == "ready" for row in preview_data["rows"])
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+        assert db.query(models.Prospect).count() == 0
+
+    changed_csv = raw_csv.replace(b"The approved", b"The approved ", 1)
+    changed = client.post(
+        "/api/admin/prospecting/imports/commit",
+        headers=staff_headers,
+        files={"file": ("prospects.csv", changed_csv, "text/csv")},
+        data={"preview_token": preview_data["preview_token"]},
+    )
+    assert changed.status_code == 409
+
+    committed = client.post(
+        "/api/admin/prospecting/imports/commit",
+        headers=staff_headers,
+        files={"file": ("prospects.csv", raw_csv, "text/csv")},
+        data={"preview_token": preview_data["preview_token"]},
+    )
+    assert committed.status_code == 200, committed.text
+    assert committed.json() == {
+        "total_rows": 2,
+        "companies_imported": 1,
+        "people_imported": 1,
+        "duplicates_skipped": 0,
+    }
+    with session_factory() as db:
+        company = db.query(models.ProspectCompany).one()
+        person = db.query(models.Prospect).one()
+        assert company.review_status == "pending" and company.fit_status == "pending"
+        assert person.review_status == "pending" and person.fit_status == "pending"
+        assert person.company_id == company.id
+        assert person.email == "jane@acme.example"
+        assert person.email_source_url == "https://example.com/directory/acme"
+        assert company.created_by_id == staff_id and person.created_by_id == staff_id
+        events = db.query(models.ProspectingRecordEvent).order_by(models.ProspectingRecordEvent.id).all()
+        assert [event.event_type for event in events] == ["created", "created"]
+        assert all(event.actor_id == staff_id for event in events)
+
+    repeated_preview = client.post(
+        "/api/admin/prospecting/imports/preview",
+        headers=staff_headers,
+        files={"file": ("prospects.csv", raw_csv, "text/csv")},
+    )
+    assert repeated_preview.status_code == 200
+    assert repeated_preview.json()["duplicates_to_skip"] == 2
+    repeated_commit = client.post(
+        "/api/admin/prospecting/imports/commit",
+        headers=staff_headers,
+        files={"file": ("prospects.csv", raw_csv, "text/csv")},
+        data={"preview_token": repeated_preview.json()["preview_token"]},
+    )
+    assert repeated_commit.status_code == 200
+    assert repeated_commit.json()["companies_imported"] == 0
+    assert repeated_commit.json()["people_imported"] == 0
+    assert repeated_commit.json()["duplicates_skipped"] == 2
+
+
+def test_csv_import_deduplicates_company_rows_and_links_people_without_domain(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    company = _csv_company_row(company_domain="", website_url="")
+    person = _csv_person_row(company_domain="", email="", email_publication_confirmed="", email_source_url="")
+    raw_csv = _prospecting_csv(company, company, person)
+    preview = client.post(
+        "/api/admin/prospecting/imports/preview", headers=staff_headers,
+        files={"file": ("duplicates.csv", raw_csv, "text/csv")},
+    )
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert data["companies_to_import"] == 1
+    assert data["people_to_import"] == 1
+    assert data["duplicates_to_skip"] == 1
+    assert data["error_count"] == 0
+
+    committed = client.post(
+        "/api/admin/prospecting/imports/commit", headers=staff_headers,
+        files={"file": ("duplicates.csv", raw_csv, "text/csv")},
+        data={"preview_token": data["preview_token"]},
+    )
+    assert committed.status_code == 200, committed.text
+    assert committed.json()["companies_imported"] == 1
+    assert committed.json()["people_imported"] == 1
+    assert committed.json()["duplicates_skipped"] == 1
+    with session_factory() as db:
+        company_record = db.query(models.ProspectCompany).one()
+        person_record = db.query(models.Prospect).one()
+        assert person_record.company_id == company_record.id
+        assert person_record.email is None
+
+
+def test_csv_import_rejects_unapproved_sources_bad_email_attestation_and_orphan_people(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+
+    unapproved = _prospecting_csv(_csv_company_row(source_url="https://other.example/listing"))
+    response = client.post(
+        "/api/admin/prospecting/imports/preview", headers=staff_headers,
+        files={"file": ("unapproved.csv", unapproved, "text/csv")},
+    )
+    assert response.status_code == 200
+    assert response.json()["error_count"] == 1
+    assert response.json()["preview_token"] is None
+    assert response.json()["rows"][0]["status"] == "error"
+
+    bad_attestation = _prospecting_csv(_csv_company_row(), _csv_person_row(email_publication_confirmed="false"))
+    response = client.post(
+        "/api/admin/prospecting/imports/preview", headers=staff_headers,
+        files={"file": ("unattested.csv", bad_attestation, "text/csv")},
+    )
+    assert response.status_code == 200
+    assert response.json()["error_count"] == 1
+    assert response.json()["preview_token"] is None
+
+    orphan_person = _prospecting_csv(_csv_person_row(company_name="Unregistered Company", company_domain="unregistered.example"))
+    response = client.post(
+        "/api/admin/prospecting/imports/preview", headers=staff_headers,
+        files={"file": ("orphan.csv", orphan_person, "text/csv")},
+    )
+    assert response.status_code == 200
+    assert response.json()["error_count"] == 1
+    assert "does not create one" in response.json()["rows"][0]["messages"][0]
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+        assert db.query(models.Prospect).count() == 0
+
+
+def test_csv_import_suppression_blocks_company_and_person_rows(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    suppression = client.post("/api/admin/prospecting/suppressions", headers=staff_headers, json={
+        "company_domain": "acme.example",
+        "reason": "No prospecting",
+        "evidence": "The company asked PEGTech not to prospect this domain.",
+    })
+    assert suppression.status_code == 201
+    raw_csv = _prospecting_csv(_csv_company_row(), _csv_person_row())
+    preview = client.post(
+        "/api/admin/prospecting/imports/preview", headers=staff_headers,
+        files={"file": ("suppressed.csv", raw_csv, "text/csv")},
+    )
+    assert preview.status_code == 200
+    assert preview.json()["error_count"] == 2
+    assert preview.json()["preview_token"] is None
+    with session_factory() as db:
+        assert db.query(models.ProspectCompany).count() == 0
+        assert db.query(models.Prospect).count() == 0
+
+
+def test_prospecting_csv_parser_is_bounded_and_rejects_unknown_columns():
+    from app.prospecting_csv import MAX_PROSPECTING_CSV_BYTES, ProspectingCSVFileError, parse_prospecting_csv
+
+    with pytest.raises(ProspectingCSVFileError, match="UTF-8"):
+        parse_prospecting_csv(bytes([0xff, 0xfe]))
+    with pytest.raises(ProspectingCSVFileError, match="unsupported columns"):
+        parse_prospecting_csv(b"record_type,source_url,source_evidence,phone\\n")
+    with pytest.raises(ProspectingCSVFileError, match="1 MB"):
+        parse_prospecting_csv(b"x" * (MAX_PROSPECTING_CSV_BYTES + 1))

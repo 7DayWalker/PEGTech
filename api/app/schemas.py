@@ -2,6 +2,7 @@
 Pydantic v2 schemas for PEGTech API.
 """
 from datetime import date, datetime
+import re
 from typing import List, Optional, Literal
 from uuid import UUID
 from pydantic import BaseModel, Field, EmailStr, ConfigDict, field_validator, model_validator
@@ -1031,3 +1032,597 @@ class MessageLogOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# ---------------------------------------------------------------------------
+# PEGTech-owned public-web prospecting (staff-only; no external prospecting API)
+# ---------------------------------------------------------------------------
+class ProspectingSourceCreate(BaseModel):
+    label: str = Field(min_length=2, max_length=160)
+    origin_url: str = Field(min_length=8, max_length=500)
+    terms_url: Optional[str] = Field(None, max_length=1000)
+    privacy_policy_url: Optional[str] = Field(None, max_length=1000)
+
+    @field_validator("label")
+    @classmethod
+    def trim_label(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Source label must contain at least two non-space characters.")
+        return value
+
+    @field_validator("origin_url")
+    @classmethod
+    def normalize_origin(cls, value: str) -> str:
+        from ipaddress import ip_address
+        from urllib.parse import urlsplit
+
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            host = (parts.hostname or "").strip().rstrip(".").encode("idna").decode("ascii").lower()
+            port = parts.port
+        except (UnicodeError, ValueError):
+            raise ValueError("Enter a valid HTTPS website origin.")
+        if parts.scheme.lower() != "https" or not host or parts.username or parts.password:
+            raise ValueError("Source origins must use HTTPS and cannot contain credentials.")
+        if port not in (None, 443) or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError("Enter only the source website origin, without a path, query, or non-standard port.")
+        try:
+            ip_address(host)
+        except ValueError:
+            pass
+        else:
+            raise ValueError("IP-address sources are not accepted; use a reviewed public website hostname.")
+        if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal", ".test", ".invalid")):
+            raise ValueError("Private and reserved hostnames are not accepted.")
+        return f"https://{host}"
+
+    @field_validator("terms_url", "privacy_policy_url")
+    @classmethod
+    def validate_policy_url(cls, value: Optional[str]) -> Optional[str]:
+        from urllib.parse import urlsplit
+
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            host = (parts.hostname or "").encode("idna").decode("ascii")
+            port = parts.port
+        except (UnicodeError, ValueError):
+            raise ValueError("Policy references must be valid HTTPS URLs.")
+        if parts.scheme.lower() != "https" or not host or parts.username or parts.password or port not in (None, 443):
+            raise ValueError("Policy references must be HTTPS URLs without credentials or non-standard ports.")
+        return value
+
+
+class ProspectingSourceApprovalIn(BaseModel):
+    public_source_use_permitted: bool = False
+    terms_reviewed: bool = False
+    privacy_policy_reviewed: bool = False
+    permission_basis_evidence: str = Field(min_length=10, max_length=4000)
+    terms_review_evidence: str = Field(min_length=10, max_length=4000)
+    policy_review_evidence: str = Field(min_length=10, max_length=4000)
+    approval_note: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("permission_basis_evidence", "terms_review_evidence", "policy_review_evidence", "approval_note")
+    @classmethod
+    def trim_source_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("Review evidence and notes cannot be blank.")
+        return value
+
+    @model_validator(mode="after")
+    def require_explicit_reviews(self):
+        if not self.public_source_use_permitted or not self.terms_reviewed or not self.privacy_policy_reviewed:
+            raise ValueError("Source approval requires explicit permission, terms, and privacy/policy review confirmations.")
+        return self
+
+
+class ProspectingSourceDecisionIn(BaseModel):
+    note: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def trim_decision_note(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("A decision note must contain at least five non-space characters.")
+        return value
+
+
+class ProspectingDiscoveryRunIn(BaseModel):
+    page_urls: List[str] = Field(min_length=1, max_length=5)
+    segment_id: Optional[int] = Field(None, ge=1)
+
+    @field_validator("page_urls")
+    @classmethod
+    def trim_page_urls(cls, values: List[str]) -> List[str]:
+        urls = [value.strip() for value in values if isinstance(value, str) and value.strip()]
+        if not urls or len(urls) > 5:
+            raise ValueError("Provide between one and five explicit page URLs.")
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate page URLs are not allowed in one run.")
+        if any(len(value) > 1000 for value in urls):
+            raise ValueError("Each page URL must be no longer than 1000 characters.")
+        return urls
+
+
+_SENSITIVE_EVIDENCE_QUERY_KEYS = {
+    "token", "accesstoken", "refreshtoken", "idtoken", "apikey", "clientsecret",
+    "password", "passwd", "secret", "session", "sessionid", "signature", "sig",
+    "auth", "authorization", "code", "codeverifier", "state", "nonce", "jwt",
+    "bearer", "credential", "cookie", "csrf", "key", "email", "phone", "mobile",
+    "contact", "q", "query", "search",
+}
+
+
+def _sensitive_evidence_query_key(value: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return normalized in _SENSITIVE_EVIDENCE_QUERY_KEYS
+
+
+def _validate_public_evidence_url(value: Optional[str]) -> Optional[str]:
+    """Validate a citation without fetching it; source approval is checked in the route."""
+    if value is None:
+        return None
+    from urllib.parse import parse_qsl, urlsplit
+
+    value = value.strip()
+    try:
+        parts = urlsplit(value)
+        host = (parts.hostname or "").encode("idna").decode("ascii")
+        port = parts.port
+    except (UnicodeError, ValueError):
+        raise ValueError("Source evidence links must be valid HTTPS URLs.")
+    if parts.scheme.lower() != "https" or not host or parts.username or parts.password or parts.fragment or port not in (None, 443):
+        raise ValueError("Source evidence links must be HTTPS URLs without credentials, fragments, or non-standard ports.")
+    if any(_sensitive_evidence_query_key(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)):
+        raise ValueError("Source evidence links cannot include authentication, personal-data, or search query parameters.")
+    return value
+
+
+def _trim_text_list(values: Optional[List[str]], *, label: str, maximum: int = 30) -> Optional[List[str]]:
+    if values is None:
+        return None
+    if len(values) > maximum:
+        raise ValueError(f"{label} can contain at most {maximum} entries.")
+    cleaned = [str(value).strip() for value in values if str(value).strip()]
+    if len(cleaned) != len(values):
+        raise ValueError(f"{label} entries cannot be blank.")
+    if any(len(value) > 500 for value in cleaned):
+        raise ValueError(f"{label} entries must be no longer than 500 characters.")
+    return cleaned
+
+
+class ProspectingSegmentUpdate(BaseModel):
+    description: Optional[str] = Field(None, max_length=4000)
+    offer: Optional[str] = Field(None, max_length=4000)
+    pain_point: Optional[str] = Field(None, max_length=4000)
+    criteria: Optional[List[str]] = Field(None, max_length=30)
+    reference_examples: Optional[List[str]] = Field(None, max_length=30)
+    target_markets: Optional[dict] = None
+    priority_rank: Optional[int] = Field(None, ge=1, le=99)
+    status: Optional[Literal["active", "paused", "archived"]] = None
+
+    @field_validator("description", "offer", "pain_point")
+    @classmethod
+    def trim_segment_text(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() if value is not None and value.strip() else (None if value is not None else None)
+
+    @field_validator("criteria")
+    @classmethod
+    def trim_segment_criteria(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        return _trim_text_list(value, label="Criteria")
+
+    @field_validator("reference_examples")
+    @classmethod
+    def trim_segment_examples(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        return _trim_text_list(value, label="Illustrative examples")
+
+    @field_validator("target_markets")
+    @classmethod
+    def validate_target_markets(cls, value: Optional[dict]) -> Optional[dict]:
+        if value is not None and len(str(value)) > 10000:
+            raise ValueError("Target-market configuration is too large.")
+        return value
+
+
+class ProspectCompanyCreate(BaseModel):
+    company_name: str = Field(min_length=2, max_length=255)
+    segment_id: Optional[int] = None
+    website_url: Optional[str] = Field(None, max_length=1000)
+    company_domain: Optional[str] = Field(None, max_length=255)
+    industry: Optional[str] = Field(None, max_length=160)
+    description: Optional[str] = Field(None, max_length=4000)
+    city: Optional[str] = Field(None, max_length=120)
+    region: Optional[str] = Field(None, max_length=120)
+    country_code: Optional[str] = Field(None, min_length=2, max_length=2)
+    source_urls: List[str] = Field(min_length=1, max_length=25)
+    source_evidence: str = Field(min_length=10, max_length=4000)
+
+    @field_validator("company_name")
+    @classmethod
+    def trim_company_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Company name must contain at least two non-space characters.")
+        return value
+
+    @field_validator("source_evidence")
+    @classmethod
+    def trim_company_source_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 10:
+            raise ValueError("Source evidence must contain at least ten non-space characters.")
+        return value
+
+    @field_validator("company_domain", "industry", "description", "city", "region")
+    @classmethod
+    def trim_company_fields(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("website_url")
+    @classmethod
+    def validate_company_website(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_company_sources(cls, values: List[str]) -> List[str]:
+        urls = [_validate_public_evidence_url(value) for value in values]
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate source-evidence links are not allowed.")
+        return urls
+
+    @field_validator("country_code")
+    @classmethod
+    def normalize_country_code(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip().upper() if value else value
+
+
+class ProspectCompanyReviewIn(BaseModel):
+    company_name: Optional[str] = Field(None, max_length=255)
+    segment_id: Optional[int] = None
+    website_url: Optional[str] = Field(None, max_length=1000)
+    company_domain: Optional[str] = Field(None, max_length=255)
+    industry: Optional[str] = Field(None, max_length=160)
+    description: Optional[str] = Field(None, max_length=4000)
+    city: Optional[str] = Field(None, max_length=120)
+    region: Optional[str] = Field(None, max_length=120)
+    country_code: Optional[str] = Field(None, min_length=2, max_length=2)
+    source_urls: Optional[List[str]] = Field(None, min_length=1, max_length=25)
+    source_evidence: Optional[str] = Field(None, max_length=4000)
+    review_status: Optional[Literal["pending", "approved", "rejected"]] = None
+    review_note: Optional[str] = Field(None, max_length=4000)
+    fit_status: Optional[Literal["pending", "fit", "not_fit"]] = None
+    fit_score: Optional[int] = Field(None, ge=0, le=100)
+    fit_notes: Optional[str] = Field(None, max_length=4000)
+    opted_out: Optional[bool] = None
+
+    @field_validator("company_name", "company_domain", "industry", "description", "city", "region", "source_evidence", "review_note", "fit_notes")
+    @classmethod
+    def trim_company_review_fields(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("website_url")
+    @classmethod
+    def validate_review_company_website(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_review_company_sources(cls, values: Optional[List[str]]) -> Optional[List[str]]:
+        if values is None:
+            return None
+        urls = [_validate_public_evidence_url(value) for value in values]
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate source-evidence links are not allowed.")
+        return urls
+
+    @field_validator("country_code")
+    @classmethod
+    def normalize_review_country_code(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip().upper() if value else value
+
+
+class ProspectPersonCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    company_id: Optional[int] = None
+    job_title: Optional[str] = Field(None, max_length=255)
+    email: Optional[EmailStr] = None
+    email_source_url: Optional[str] = Field(None, max_length=1000)
+    email_publication_confirmed: bool = False
+    company_name: Optional[str] = Field(None, max_length=255)
+    company_domain: Optional[str] = Field(None, max_length=255)
+    profile_url: Optional[str] = Field(None, max_length=1000)
+    source_urls: List[str] = Field(min_length=1, max_length=25)
+    source_evidence: str = Field(min_length=10, max_length=4000)
+
+    @field_validator("full_name")
+    @classmethod
+    def trim_person_full_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Person name must contain at least two non-space characters.")
+        return value
+
+    @field_validator("source_evidence")
+    @classmethod
+    def trim_person_source_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 10:
+            raise ValueError("Source evidence must contain at least ten non-space characters.")
+        return value
+
+    @field_validator("job_title", "company_name", "company_domain")
+    @classmethod
+    def trim_person_fields(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_person_sources(cls, values: List[str]) -> List[str]:
+        urls = [_validate_public_evidence_url(value) for value in values]
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate source-evidence links are not allowed.")
+        return urls
+
+    @field_validator("email_source_url")
+    @classmethod
+    def validate_email_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("profile_url")
+    @classmethod
+    def validate_person_profile_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _validate_public_evidence_url(value)
+
+    @model_validator(mode="after")
+    def require_published_email_source(self):
+        if self.email and (not self.email_source_url or self.email_source_url not in self.source_urls):
+            raise ValueError("An email may be captured only with the exact reviewed source link that explicitly publishes it.")
+        if self.email and not self.email_publication_confirmed:
+            raise ValueError("Confirm that the cited page explicitly publishes this email; do not infer or enrich it.")
+        if not self.email and self.email_source_url:
+            raise ValueError("An email-source link is only allowed when an explicitly published email is recorded.")
+        return self
+
+
+class ProspectReviewIn(BaseModel):
+    full_name: Optional[str] = Field(None, max_length=200)
+    job_title: Optional[str] = Field(None, max_length=255)
+    email: Optional[EmailStr] = None
+    email_source_url: Optional[str] = Field(None, max_length=1000)
+    email_publication_confirmed: Optional[bool] = None
+    company_id: Optional[int] = None
+    source_urls: Optional[List[str]] = Field(None, min_length=1, max_length=25)
+    source_evidence: Optional[str] = Field(None, max_length=4000)
+    company_name: Optional[str] = Field(None, max_length=255)
+    company_domain: Optional[str] = Field(None, max_length=255)
+    profile_url: Optional[str] = Field(None, max_length=1000)
+    review_status: Optional[Literal["pending", "approved", "rejected"]] = None
+    review_note: Optional[str] = Field(None, max_length=4000)
+    fit_status: Optional[Literal["pending", "fit", "not_fit"]] = None
+    fit_score: Optional[int] = Field(None, ge=0, le=100)
+    fit_notes: Optional[str] = Field(None, max_length=4000)
+    opted_out: Optional[bool] = None
+
+    @field_validator("email_source_url")
+    @classmethod
+    def validate_person_email_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("source_urls")
+    @classmethod
+    def validate_person_review_sources(cls, values: Optional[List[str]]) -> Optional[List[str]]:
+        if values is None:
+            return None
+        urls = [_validate_public_evidence_url(value) for value in values]
+        if len(set(urls)) != len(urls):
+            raise ValueError("Duplicate source-evidence links are not allowed.")
+        return urls
+
+    @field_validator("source_evidence")
+    @classmethod
+    def trim_person_review_evidence(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() if value is not None else None
+
+    @field_validator("full_name", "job_title", "company_name", "company_domain", "profile_url", "review_note", "fit_notes")
+    @classmethod
+    def trim_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("profile_url")
+    @classmethod
+    def validate_profile_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        from urllib.parse import urlsplit
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+        except ValueError:
+            raise ValueError("Profile links must be valid HTTPS URLs.")
+        if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password or port not in (None, 443):
+            raise ValueError("Profile links must be HTTPS URLs without credentials or non-standard ports.")
+        return value
+
+
+class ProspectingCSVImportRow(BaseModel):
+    """One explicit company or person record from the staff CSV importer."""
+    model_config = ConfigDict(extra="forbid")
+
+    record_type: Literal["company", "person"]
+    company_name: Optional[str] = Field(None, min_length=2, max_length=255)
+    company_domain: Optional[str] = Field(None, max_length=255)
+    website_url: Optional[str] = Field(None, max_length=1000)
+    industry: Optional[str] = Field(None, max_length=160)
+    description: Optional[str] = Field(None, max_length=4000)
+    city: Optional[str] = Field(None, max_length=120)
+    region: Optional[str] = Field(None, max_length=120)
+    country_code: Optional[str] = Field(None, min_length=2, max_length=2)
+    person_name: Optional[str] = Field(None, min_length=2, max_length=200)
+    job_title: Optional[str] = Field(None, max_length=255)
+    email: Optional[EmailStr] = None
+    email_publication_confirmed: bool = False
+    email_source_url: Optional[str] = Field(None, max_length=1000)
+    profile_url: Optional[str] = Field(None, max_length=1000)
+    source_url: str = Field(min_length=8, max_length=1000)
+    source_evidence: str = Field(min_length=10, max_length=4000)
+    segment_slug: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def normalize_csv_cells(cls, value):
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("record_type", mode="before")
+    @classmethod
+    def normalize_import_record_type(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("company_name", "industry", "description", "city", "region", "person_name", "job_title", "segment_slug", mode="before")
+    @classmethod
+    def trim_import_text(cls, value):
+        if value is None:
+            return None
+        value = str(value).strip()
+        return value or None
+
+    @field_validator("company_domain", mode="before")
+    @classmethod
+    def normalize_import_domain(cls, value):
+        if value is None:
+            return None
+        value = str(value).strip().lower().removeprefix("www.").rstrip(".")
+        if not value:
+            return None
+        if any(char in value for char in "/:@?#") or any(char.isspace() for char in value):
+            raise ValueError("Enter a hostname only, without a scheme or path.")
+        try:
+            value = value.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise ValueError("Enter a valid company hostname.")
+        if len(value) > 255 or not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", value):
+            raise ValueError("Enter a valid public company hostname.")
+        return value
+
+    @field_validator("website_url", "email_source_url", "profile_url")
+    @classmethod
+    def validate_import_evidence_url(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_import_source_url(cls, value: str) -> str:
+        return _validate_public_evidence_url(value) or ""
+
+    @field_validator("source_evidence")
+    @classmethod
+    def trim_import_source_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 10:
+            raise ValueError("Source evidence must contain at least ten non-space characters.")
+        return value
+
+    @field_validator("email_publication_confirmed", mode="before")
+    @classmethod
+    def parse_import_email_attestation(cls, value):
+        if value is None or value == "":
+            return False
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().casefold()
+            if normalized in {"true", "1", "yes", "y"}:
+                return True
+            if normalized in {"false", "0", "no", "n"}:
+                return False
+        raise ValueError("Use true/false (or yes/no) for email_publication_confirmed.")
+
+    @field_validator("country_code", mode="before")
+    @classmethod
+    def normalize_import_country_code(cls, value):
+        if value is None:
+            return None
+        return str(value).strip().upper() or None
+
+    @model_validator(mode="after")
+    def validate_import_record_shape(self):
+        if self.record_type == "company":
+            if not self.company_name:
+                raise ValueError("company_name is required for company rows.")
+            if any((self.person_name, self.job_title, self.email, self.email_publication_confirmed, self.email_source_url, self.profile_url)):
+                raise ValueError("Person fields must be blank on company rows.")
+        else:
+            if not self.person_name:
+                raise ValueError("person_name is required for person rows.")
+            if not (self.company_name or self.company_domain):
+                raise ValueError("Person rows must identify a company that already exists or is also imported as a company row.")
+            if any((self.website_url, self.industry, self.description, self.city, self.region, self.country_code, self.segment_slug)):
+                raise ValueError("Company detail and segment fields belong on company rows, not person rows.")
+            if self.email and (not self.email_source_url or self.email_source_url != self.source_url or not self.email_publication_confirmed):
+                raise ValueError("Email requires the exact row source URL and email_publication_confirmed=true; do not infer or enrich addresses.")
+            if not self.email and (self.email_source_url or self.email_publication_confirmed):
+                raise ValueError("Email publication fields are allowed only when an email is recorded.")
+        return self
+
+
+class ProspectSuppressionIn(BaseModel):
+    email: Optional[EmailStr] = None
+    company_domain: Optional[str] = Field(None, max_length=255)
+    reason: str = Field(min_length=2, max_length=120)
+    evidence: str = Field(min_length=3, max_length=2000)
+
+    @model_validator(mode="after")
+    def exactly_one_identifier(self):
+        if bool(self.email) == bool(self.company_domain):
+            raise ValueError("Provide exactly one email address or company domain.")
+        return self
+
+    @field_validator("company_domain")
+    @classmethod
+    def normalize_suppression_domain(cls, value: Optional[str]) -> Optional[str]:
+        if not value:
+            return value
+        value = value.strip().lower().removeprefix("www.").rstrip(".")
+        if not value or any(char in value for char in "/:@?#") or any(char.isspace() for char in value):
+            raise ValueError("Enter a hostname only, without a scheme, path, or whitespace.")
+        try:
+            value = value.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise ValueError("Enter a valid company hostname.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def trim_suppression_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Suppression reason must contain at least two non-space characters.")
+        return value
+
+    @field_validator("evidence")
+    @classmethod
+    def trim_suppression_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("Suppression evidence must contain at least three non-space characters.")
+        return value

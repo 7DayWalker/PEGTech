@@ -67,9 +67,32 @@ def test_production_accepts_configured_secrets_when_demo_seeding_is_off(monkeypa
     _production_environment(monkeypatch)
     monkeypatch.setattr(config, "JWT_SECRET", "a-unique-production-jwt-secret-long-enough")
     monkeypatch.setattr(config, "ADMIN_PASSWORD", "a-unique-production-password")
+    monkeypatch.setattr(config, "PROSPECTING_RETENTION_DAYS", 180)
+    monkeypatch.setattr(config, "PROSPECTING_SUPPRESSION_RETENTION_DAYS", -1)
 
     assert config.is_production_environment() is True
     config.validate_runtime_config()
+
+
+def test_production_requires_an_explicit_prospecting_retention_period(monkeypatch):
+    _production_environment(monkeypatch)
+    monkeypatch.setattr(config, "JWT_SECRET", "a-unique-production-jwt-secret-long-enough")
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "a-unique-production-password")
+    monkeypatch.setattr(config, "PROSPECTING_RETENTION_DAYS", 0)
+
+    with pytest.raises(RuntimeError, match="PEGTECH_PROSPECTING_RETENTION_DAYS"):
+        config.validate_runtime_config()
+
+
+def test_production_requires_an_explicit_suppression_retention_decision(monkeypatch):
+    _production_environment(monkeypatch)
+    monkeypatch.setattr(config, "JWT_SECRET", "a-unique-production-jwt-secret-long-enough")
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "a-unique-production-password")
+    monkeypatch.setattr(config, "PROSPECTING_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "PROSPECTING_SUPPRESSION_RETENTION_DAYS", 0)
+
+    with pytest.raises(RuntimeError, match="PEGTECH_PROSPECTING_SUPPRESSION_RETENTION_DAYS"):
+        config.validate_runtime_config()
 
 
 def test_railway_production_environment_is_detected(monkeypatch):
@@ -83,6 +106,8 @@ def test_production_requires_whatsapp_app_secret_when_webhook_verification_is_en
     _production_environment(monkeypatch)
     monkeypatch.setattr(config, "JWT_SECRET", "a-unique-production-jwt-secret-long-enough")
     monkeypatch.setattr(config, "ADMIN_PASSWORD", "a-unique-production-password")
+    monkeypatch.setattr(config, "PROSPECTING_RETENTION_DAYS", 180)
+    monkeypatch.setattr(config, "PROSPECTING_SUPPRESSION_RETENTION_DAYS", -1)
     monkeypatch.setattr(config, "WHATSAPP_VERIFY_TOKEN", "configured-webhook-token")
     monkeypatch.setattr(config, "WHATSAPP_APP_SECRET", "")
 

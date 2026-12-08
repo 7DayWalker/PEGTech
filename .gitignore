@@ -6,6 +6,7 @@ __pycache__
 /venv
 /.venv
 .env.example
+!api/.env.example
 node_modules
 site/dist
 site/.vite

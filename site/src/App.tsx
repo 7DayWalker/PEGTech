@@ -23,6 +23,7 @@ import { LeadsAdmin } from "./pages/admin/LeadsAdmin";
 import { AuditReportsAdmin } from "./pages/admin/AuditReportsAdmin";
 import { IntakeAdmin } from "./pages/admin/IntakeAdmin";
 import { EscalationsAdmin } from "./pages/admin/EscalationsAdmin";
+import { ProspectingAdmin } from "./pages/admin/ProspectingAdmin";
 import { NotFound } from "./pages/NotFound";
 import { ThemeProvider } from "./lib/ThemeContext";
 
@@ -54,6 +55,7 @@ function App() {
             <Route path="/admin/audits" element={<AuditReportsAdmin />} />
             <Route path="/admin/intake" element={<IntakeAdmin />} />
             <Route path="/admin/escalations" element={<EscalationsAdmin />} />
+            <Route path="/admin/prospecting" element={<ProspectingAdmin />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>

@@ -41,6 +41,20 @@ def _run_baseline_upgrade(path: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _upgrade_to_revision(path: Path, revision: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["DATABASE_URL"] = _database_url(path)
+    env["PYTHONPATH"] = str(API_ROOT)
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", revision],
+        cwd=API_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_migration_rejects_schema_drift_without_stamping_or_repairing(tmp_path):
     db_path = tmp_path / "drifted.sqlite"
     initialized = _run_migrations(db_path)
@@ -141,11 +155,25 @@ def test_matching_unversioned_schema_is_stamped_without_losing_data(tmp_path):
         }
         enquiry_columns = {item[1] for item in connection.execute("PRAGMA table_info(enquiries)")}
         application_columns = {item[1] for item in connection.execute("PRAGMA table_info(applications)")}
+        discovery_run_columns = {item[1] for item in connection.execute("PRAGMA table_info(prospecting_discovery_runs)")}
+        discovery_run_indexes = {item[1] for item in connection.execute("PRAGMA index_list(prospecting_discovery_runs)")}
 
     assert row == (481, "Preserved Visitor", "preserve@example.com", "Keep this record", "new")
-    assert revision == ("1662a4f102f3",)
+    assert "worker_lease_until" in discovery_run_columns
+    assert {
+        "ix_prospecting_runs_source_status", "ix_prospecting_runs_staff_created_at",
+        "ix_prospecting_runs_status_created", "ix_prospecting_runs_status_lease",
+    }.issubset(discovery_run_indexes)
+    assert revision == ("a6d9c0f3b271",)
     assert "site_conversion_events" in table_names
     assert "notification_outbox" in table_names
+    native_prospecting_tables = {
+        "prospecting_sources", "prospecting_source_reviews", "prospecting_discovery_runs",
+        "prospecting_source_pages", "prospects", "prospect_suppressions",
+        "prospecting_segments", "prospect_companies", "prospecting_record_events",
+    }
+    assert native_prospecting_tables.issubset(table_names)
+    assert not {"prospecting_search_batches", "prospect_enrichment_batches", "prospect_launches"} & table_names
     assert {"assignee_id", "first_response_at", "first_response_by_id"}.issubset(enquiry_columns)
     assert {"first_response_at", "first_response_by_id"}.issubset(application_columns)
 
@@ -194,7 +222,14 @@ def test_migration_adopts_observed_nullable_legacy_schema_without_mutating_it(tm
             }
             assert set(columns).issubset(actual_columns)
 
-    assert revision == ("1662a4f102f3",)
+    assert revision == ("a6d9c0f3b271",)
+    native_prospecting_tables = {
+        "prospecting_sources", "prospecting_source_reviews", "prospecting_discovery_runs",
+        "prospecting_source_pages", "prospects", "prospect_suppressions",
+        "prospecting_segments", "prospect_companies", "prospecting_record_events",
+    }
+    assert native_prospecting_tables.issubset(legacy_table_names)
+    assert not {"prospecting_search_batches", "prospect_enrichment_batches", "prospect_launches"} & legacy_table_names
     assert set(legacy_tables).issubset(legacy_table_names)
     assert legacy_user == (73, "preserve-me")
 
@@ -223,3 +258,53 @@ def test_migration_rejects_known_legacy_column_if_it_is_not_nullable(tmp_path):
             )
         }
     assert "alembic_version" not in tables
+
+
+def test_segment_company_migration_seeds_icps_and_backfills_existing_people(tmp_path):
+    db_path = tmp_path / "prospecting-segments.sqlite"
+    initialized = _run_baseline_upgrade(db_path)
+    assert initialized.returncode == 0, initialized.stderr
+    prospecting_ready = _upgrade_to_revision(db_path, "c3f75f1b9a20")
+    assert prospecting_ready.returncode == 0, prospecting_ready.stderr
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO prospects "
+            "(id, dedupe_key, full_name, email, company_name, company_domain, source_urls, source_evidence) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                801, "person-dedupe", "Existing Founder", "founder@legacy.example",
+                "Legacy Services Ltd", "legacy.example", '["https://approved.example/directory/legacy"]',
+                "The published listing names the business and contact.",
+            ),
+        )
+        connection.commit()
+
+    upgraded = _run_migrations(db_path)
+    assert upgraded.returncode == 0, upgraded.stderr
+    with sqlite3.connect(db_path) as connection:
+        person = connection.execute(
+            "SELECT company_id, company_name FROM prospects WHERE id = 801"
+        ).fetchone()
+        company = connection.execute(
+            "SELECT company_name, company_domain, review_status, source_urls FROM prospect_companies WHERE id = ?",
+            (person[0],),
+        ).fetchone()
+        segments = connection.execute(
+            "SELECT slug, priority_rank, target_markets FROM prospecting_segments ORDER BY priority_rank, name"
+        ).fetchall()
+        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+
+    assert revision == ("a6d9c0f3b271",)
+    assert person[0] is not None
+    assert company[:3] == ("Legacy Services Ltd", "legacy.example", "pending")
+    assert "approved.example/directory/legacy" in company[3]
+    assert {row[0] for row in segments} == {
+        "education-providers", "growing-startups", "sme-founders",
+        "mobile-first-businesses", "smb-saas-founders", "smb-service-firms",
+    }
+    priority = {row[0]: row[1] for row in segments}
+    assert priority["sme-founders"] == priority["smb-service-firms"] == 1
+    market_json = {row[0]: row[2] for row in segments}["sme-founders"]
+    assert "Port Harcourt" in market_json
+    assert "English-speaking Canada" in market_json

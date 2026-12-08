@@ -4,7 +4,8 @@ SQLAlchemy 2.x ORM models for PEGTech — client-services agency platform.
 from datetime import datetime, date
 from typing import Optional, List
 from sqlalchemy import (
-    String, Integer, Float, Date, DateTime, ForeignKey, Text, UniqueConstraint, Boolean, Numeric, LargeBinary
+    String, Integer, Float, Date, DateTime, ForeignKey, Text, UniqueConstraint, Boolean,
+    Numeric, LargeBinary, JSON, CheckConstraint, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db import Base
@@ -684,3 +685,247 @@ class MeetingInvite(Base):
 
     lead = relationship("Lead")
     created_by = relationship("AdminUser")
+
+
+# ---------------------------------------------------------------------------
+# PEGTech-owned public-web prospecting (internal use only; no vendor API)
+# ---------------------------------------------------------------------------
+class ProspectingSource(Base):
+    """A public website reviewed and explicitly approved for PEGTech research."""
+    __tablename__ = "prospecting_sources"
+    __table_args__ = (UniqueConstraint("hostname", name="uq_prospecting_sources_hostname"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    label: Mapped[str] = mapped_column(String(160), nullable=False)
+    origin_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    terms_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    privacy_policy_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    permission_basis_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    terms_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    policy_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    use_permitted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    approval_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    decision_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_decided_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    last_decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    approved_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    robots_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    robots_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    robots_crawl_delay_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    last_request_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    crawl_lock_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ProspectingSourceReview(Base):
+    """Append-only owner decision log for source permission and policy review."""
+    __tablename__ = "prospecting_source_reviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("prospecting_sources.id", ondelete="CASCADE"), nullable=False, index=True)
+    decision: Mapped[str] = mapped_column(String(20), nullable=False)
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False)
+    permission_basis_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    terms_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    policy_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class ProspectingSegment(Base):
+    """PEGTech's own ICP/campaign definitions; examples are not lead records."""
+    __tablename__ = "prospecting_segments"
+    __table_args__ = (
+        UniqueConstraint("slug", name="uq_prospecting_segments_slug"),
+        CheckConstraint("priority_rank >= 1", name="ck_prospecting_segments_priority_rank"),
+        CheckConstraint("status IN ('active', 'paused', 'archived')", name="ck_prospecting_segments_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    slug: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    offer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pain_point: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    criteria: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    reference_examples: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    target_markets: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    priority_rank: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    updated_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ProspectingDiscoveryRun(Base):
+    """A bounded request to inspect only the exact staff-selected page URLs."""
+    __tablename__ = "prospecting_discovery_runs"
+    __table_args__ = (
+        Index("ix_prospecting_runs_source_status", "source_id", "status"),
+        Index("ix_prospecting_runs_staff_created_at", "created_by_id", "created_at"),
+        Index("ix_prospecting_runs_status_created", "status", "created_at"),
+        Index("ix_prospecting_runs_status_lease", "status", "worker_lease_until"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("prospecting_sources.id", ondelete="RESTRICT"), nullable=False, index=True)
+    segment_id: Mapped[Optional[int]] = mapped_column(ForeignKey("prospecting_segments.id", ondelete="SET NULL"), nullable=True, index=True)
+    page_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    pages_requested: Mapped[int] = mapped_column(Integer, nullable=False)
+    pages_fetched: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    prospects_staged: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    suppressed_skipped: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False, index=True)
+    robots_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    worker_lease_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+
+
+class ProspectingSourcePage(Base):
+    """Minimal audit metadata for a fetched page; raw page content is discarded."""
+    __tablename__ = "prospecting_source_pages"
+    __table_args__ = (UniqueConstraint("run_id", "url", name="uq_prospecting_source_pages_run_url"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("prospecting_discovery_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("prospecting_sources.id", ondelete="RESTRICT"), nullable=False, index=True)
+    url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    http_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_type: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    content_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    contact_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    fetch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ProspectCompany(Base):
+    """A company candidate, separate from any named decision-maker contact."""
+    __tablename__ = "prospect_companies"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_prospect_companies_dedupe_key"),
+        CheckConstraint("fit_score IS NULL OR fit_score BETWEEN 0 AND 100", name="ck_prospect_companies_fit_score"),
+        Index("ix_prospect_companies_geo", "country_code", "city"),
+        Index("ix_prospect_companies_review_status", "review_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    segment_id: Mapped[Optional[int]] = mapped_column(ForeignKey("prospecting_segments.id", ondelete="SET NULL"), nullable=True, index=True)
+    discovery_run_id: Mapped[Optional[int]] = mapped_column(ForeignKey("prospecting_discovery_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    company_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    website_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    industry: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    city: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    region: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    country_code: Mapped[Optional[str]] = mapped_column(String(2), nullable=True, index=True)
+    source_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    source_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    review_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    review_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    fit_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    fit_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fit_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    fit_reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    fit_reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    opted_out: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class Prospect(Base):
+    """A contact/decision-maker explicitly published on a reviewed public source."""
+    __tablename__ = "prospects"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_prospects_dedupe_key"),
+        Index("ix_prospects_review_status", "review_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    company_id: Mapped[Optional[int]] = mapped_column(ForeignKey("prospect_companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    discovery_run_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("prospecting_discovery_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    full_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    email_source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    profile_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    source_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    source_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    review_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    review_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    fit_status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    fit_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fit_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    fit_reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    fit_reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    opted_out: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ProspectingRecordEvent(Base):
+    """Append-only, minimized audit metadata for company/person actions."""
+    __tablename__ = "prospecting_record_events"
+    __table_args__ = (
+        CheckConstraint("entity_type IN ('company', 'person')", name="ck_prospecting_record_events_entity_type"),
+        CheckConstraint(
+            "event_type IN ('created', 'review_updated', 'source_updated', 'suppressed')",
+            name="ck_prospecting_record_events_event_type",
+        ),
+        Index("ix_prospecting_record_events_entity", "entity_type", "entity_id", "occurred_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    # No FK by design: a minimal audit event remains after a record is erased.
+    entity_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    actor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    changed_fields: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    before_state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    after_state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class ProspectSuppression(Base):
+    """PEGTech's local do-not-contact ledger; it is never synced to a provider."""
+    __tablename__ = "prospect_suppressions"
+    __table_args__ = (
+        CheckConstraint(
+            "(email_normalized IS NOT NULL AND company_domain IS NULL) OR "
+            "(email_normalized IS NULL AND company_domain IS NOT NULL)",
+            name="ck_prospect_suppressions_exactly_one_identifier",
+        ),
+        UniqueConstraint("email_normalized", name="uq_prospect_suppressions_email"),
+        UniqueConstraint("company_domain", name="uq_prospect_suppressions_domain"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    email_normalized: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    reason: Mapped[str] = mapped_column(String(120), nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
