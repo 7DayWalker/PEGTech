@@ -141,7 +141,25 @@ def _approval_payload():
     }
 
 
+def _approve_source_policy(client, owner_headers, source_type="public_business_directory"):
+    payload = {
+        **_approval_payload(),
+        "terms_url": "https://example.com/terms",
+        "privacy_policy_url": "https://example.com/privacy",
+    }
+    approved = client.post(
+        f"/api/admin/prospecting/source-policies/{source_type}/approve",
+        headers=owner_headers,
+        json=payload,
+    )
+    assert approved.status_code == 200, approved.text
+    return approved.json()
+
+
 def _add_approved_source(client, owner_headers, host="example.com"):
+    policy = client.get("/api/admin/prospecting/source-policies", headers=owner_headers).json()
+    if next(row for row in policy if row["source_type"] == "public_business_directory")["status"] != "approved":
+        _approve_source_policy(client, owner_headers)
     created = client.post("/api/admin/prospecting/sources", headers=owner_headers, json=_source_payload(host))
     assert created.status_code == 201, created.text
     source_id = created.json()["id"]
@@ -226,6 +244,34 @@ def test_owner_approval_requires_terms_policy_and_permission_evidence(prospectin
     assert rejected.status_code == 422
     assert "permission, terms, and privacy/policy" in rejected.text
 
+    policy_payload = {
+        **_approval_payload(),
+        "terms_url": "https://example.com/terms",
+        "privacy_policy_url": "https://example.com/privacy",
+    }
+    policy_staff_denied = client.post(
+        "/api/admin/prospecting/source-policies/public_business_directory/approve",
+        headers=staff_headers,
+        json=policy_payload,
+    )
+    assert policy_staff_denied.status_code == 403
+    invalid_policy_payload = {**policy_payload, "privacy_policy_reviewed": False}
+    invalid_policy = client.post(
+        "/api/admin/prospecting/source-policies/public_business_directory/approve",
+        headers=owner_headers,
+        json=invalid_policy_payload,
+    )
+    assert invalid_policy.status_code == 422
+    assert "source-class approval" in invalid_policy.text.lower()
+    policy_approved = client.post(
+        "/api/admin/prospecting/source-policies/public_business_directory/approve",
+        headers=owner_headers,
+        json=policy_payload,
+    )
+    assert policy_approved.status_code == 200, policy_approved.text
+    assert policy_approved.json()["status"] == "approved"
+    assert policy_approved.json()["use_permitted"] is True
+
     approved = client.post(
         f"/api/admin/prospecting/sources/{source_id}/approve",
         headers=owner_headers,
@@ -292,8 +338,12 @@ def test_discovery_only_fetches_selected_same_host_pages_and_stages_published_em
     monkeypatch.setattr(prospecting, "wait_between_requests", lambda _delay: None)
     monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
     page_html = b"""<!doctype html><html><head><title>Acme Directory Page</title>
-    <script type=\"application/ld+json\">{"@context":"https://schema.org","@type":"Person","name":"Jane Doe","email":"jane@example.com","jobTitle":"Founder","worksFor":{"@type":"Organization","name":"Acme Ltd"}}</script>
-    </head><body><a href=\"mailto:team@example.com\">Contact</a>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[
+    {"@type":"Person","name":"Jane Doe","email":"jane@acme.example","jobTitle":"Founder","worksFor":{"@type":"Organization","name":"Acme Ltd"}},
+    {"@type":"Person","name":"Blocked Person","email":"blocked@example.com","jobTitle":"Founder","worksFor":{"@type":"Organization","name":"Acme Ltd"}},
+    {"@type":"Organization","name":"Acme Ltd","url":"https://acme.example","description":"Professional services company in Lagos"}
+    ]}</script>
+    </head><body><a href="mailto:team@example.com">Contact</a>
     <p>blocked@example.com is listed for opt-out testing.</p></body></html>"""
     monkeypatch.setattr(
         prospecting,
@@ -341,8 +391,10 @@ def test_discovery_only_fetches_selected_same_host_pages_and_stages_published_em
     assert run["status"] == "complete"
     assert run["pages_requested"] == 1
     assert run["pages_fetched"] == 1
-    assert run["prospects_staged"] == 2
+    assert run["companies_staged"] == 0
+    assert run["prospects_staged"] == 1
     assert run["suppressed_skipped"] == 1
+    assert run["pages"][0]["business_count"] == 1
     assert run["pages"][0]["title"] == "Acme Directory Page"
     assert run["pages"][0]["content_sha256"]
     assert "body" not in run["pages"][0]
@@ -353,20 +405,148 @@ def test_discovery_only_fetches_selected_same_host_pages_and_stages_published_em
     assert [event["event_type"] for event in company_history["items"]] == ["source_updated", "created"]
 
     prospects = client.get("/api/admin/prospecting/prospects", headers=staff_headers).json()
-    assert prospects["total"] == 2
+    assert prospects["total"] == 1
     by_email = {item["email"]: item for item in prospects["items"]}
-    assert set(by_email) == {"jane@example.com", "team@example.com"}
-    assert by_email["jane@example.com"]["full_name"] == "Jane Doe"
-    assert by_email["jane@example.com"]["job_title"] == "Founder"
-    assert by_email["jane@example.com"]["company_name"] == "Acme Ltd"
-    assert by_email["jane@example.com"]["review_status"] == "pending"
-    assert by_email["jane@example.com"]["email_source_url"] == "https://example.com/contact"
+    assert set(by_email) == {"jane@acme.example"}
+    assert by_email["jane@acme.example"]["full_name"] == "Jane Doe"
+    assert by_email["jane@acme.example"]["job_title"] == "Founder"
+    assert by_email["jane@acme.example"]["company_name"] == "Acme Ltd"
+    assert by_email["jane@acme.example"]["review_status"] == "pending"
+    assert by_email["jane@acme.example"]["email_source_url"] == "https://example.com/contact"
+    company_out = client.get("/api/admin/prospecting/companies", headers=staff_headers).json()["items"][0]
+    assert company_out["business_email"] == "team@example.com"
+    assert company_out["business_email_source_url"] == "https://example.com/contact"
     with session_factory() as db:
         source = db.get(models.ProspectingSource, source_id)
         page = db.query(models.ProspectingSourcePage).filter_by(run_id=run["id"]).one()
         assert source.last_request_at is not None
         assert page.content_sha256 == sha256(page_html).hexdigest()
         assert page.fetch_error is None
+
+
+def test_auto_staging_does_not_merge_a_phone_into_another_email_identity(prospecting_app):
+    from types import SimpleNamespace
+
+    _client, session_factory, _staff_headers, _owner_headers, *_ = prospecting_app
+    ada_email = "ada@identity.example"
+    phone_owner_email = "bea@identity.example"
+    shared_phone = "+234 801 234 5678"
+    with session_factory() as db:
+        ada = models.Prospect(
+            dedupe_key=prospecting._hash_key(f"email:{ada_email}"),
+            full_name="Ada Example",
+            email=ada_email,
+            source_urls=["https://example.com/team/ada"],
+            source_evidence="The approved page explicitly publishes Ada's work email.",
+            review_status="pending",
+            fit_status="pending",
+            opted_out=False,
+        )
+        bea = models.Prospect(
+            dedupe_key=prospecting._hash_key(f"email:{phone_owner_email}"),
+            full_name="Bea Example",
+            email=phone_owner_email,
+            phone=shared_phone,
+            phone_source_url="https://example.com/team/bea",
+            source_urls=["https://example.com/team/bea"],
+            source_evidence="The approved page explicitly publishes Bea's work phone.",
+            review_status="pending",
+            fit_status="pending",
+            opted_out=False,
+        )
+        db.add_all([ada, bea])
+        db.commit()
+        ada_id, bea_id = ada.id, bea.id
+
+        created, suppressed = prospecting._apply_contact(
+            db,
+            SimpleNamespace(id=None, created_by_id=None),
+            "https://example.com/team/ada",
+            "public_business_directory",
+            SimpleNamespace(
+                full_name="Ada Example",
+                email=ada_email,
+                phone=shared_phone,
+                company_domain=None,
+                company_name=None,
+                job_title=None,
+                profile_url=None,
+            ),
+            {},
+        )
+        db.commit()
+
+        assert created is False
+        assert suppressed is False
+        assert db.query(models.Prospect).count() == 2
+        assert db.get(models.Prospect, ada_id).phone == shared_phone
+        assert db.get(models.Prospect, bea_id).phone == shared_phone
+
+        created_new_identity, suppressed_new_identity = prospecting._apply_contact(
+            db,
+            SimpleNamespace(id=None, created_by_id=None),
+            "https://example.com/team/new-person",
+            "public_business_directory",
+            SimpleNamespace(
+                full_name="Casey Example",
+                email="casey@identity.example",
+                phone=shared_phone,
+                company_domain=None,
+                company_name=None,
+                job_title=None,
+                profile_url=None,
+            ),
+            {},
+        )
+        db.commit()
+        casey = db.query(models.Prospect).filter_by(email="casey@identity.example").one()
+        assert created_new_identity is True
+        assert suppressed_new_identity is False
+        assert casey.phone == shared_phone
+        assert db.query(models.Prospect).count() == 3
+
+        phone_only_created, phone_only_suppressed = prospecting._apply_contact(
+            db,
+            SimpleNamespace(id=None, created_by_id=None),
+            "https://example.com/team/phone-only",
+            "public_business_directory",
+            SimpleNamespace(
+                full_name="Dev Example",
+                email=None,
+                phone=shared_phone,
+                company_domain=None,
+                company_name=None,
+                job_title=None,
+                profile_url=None,
+            ),
+            {},
+        )
+        db.commit()
+        phone_only = db.query(models.Prospect).filter_by(full_name="Dev Example").one()
+        assert phone_only_created is True
+        assert phone_only_suppressed is False
+        assert phone_only.phone == shared_phone
+        assert db.query(models.Prospect).count() == 4
+
+        repeat_created, _repeat_suppressed = prospecting._apply_contact(
+            db,
+            SimpleNamespace(id=None, created_by_id=None),
+            "https://example.com/team/phone-only-duplicate",
+            "public_business_directory",
+            SimpleNamespace(
+                full_name="Dev Example",
+                email=None,
+                phone=shared_phone,
+                company_domain=None,
+                company_name=None,
+                job_title=None,
+                profile_url=None,
+            ),
+            {},
+        )
+        db.commit()
+        assert repeat_created is False
+        assert db.query(models.Prospect).count() == 4
 
 
 def test_crawler_does_not_create_a_company_from_person_company_text_alone(prospecting_app, monkeypatch):
@@ -652,12 +832,45 @@ def test_crawler_rejects_private_ip_resolution(monkeypatch):
         prospecting_crawler._public_ip_for("example.com")
 
 
-def test_profile_url_schema_does_not_accept_non_https_links():
-    from app.schemas import ProspectReviewIn
+@pytest.mark.parametrize("profile_url", [
+    "javascript:alert(1)",
+    "https://user:password@example.com/profile",
+    "https://example.com/profile#private-fragment",
+    "https://example.com/profile?email=ada@example.com",
+])
+def test_profile_url_create_and_review_share_the_public_citation_policy(profile_url):
+    from app.schemas import ProspectPersonCreate, ProspectReviewIn
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        ProspectReviewIn(profile_url="javascript:alert(1)")
+        ProspectPersonCreate(
+            full_name="Ada Example",
+            email="ada@example.com",
+            email_source_url="https://example.com/person",
+            email_publication_confirmed=True,
+            source_urls=["https://example.com/person"],
+            source_evidence="The cited source explicitly publishes the work email.",
+            profile_url=profile_url,
+        )
+    with pytest.raises(ValidationError):
+        ProspectReviewIn(profile_url=profile_url)
+
+
+def test_profile_url_create_and_review_accept_the_same_safe_https_link():
+    from app.schemas import ProspectPersonCreate, ProspectReviewIn
+
+    profile_url = "https://profiles.example.com/in/ada-example"
+    person = ProspectPersonCreate(
+        full_name="Ada Example",
+        email="ada@example.com",
+        email_source_url="https://example.com/person",
+        email_publication_confirmed=True,
+        source_urls=["https://example.com/person"],
+        source_evidence="The cited source explicitly publishes the work email.",
+        profile_url=profile_url,
+    )
+    reviewed = ProspectReviewIn(profile_url=profile_url)
+    assert person.profile_url == reviewed.profile_url == profile_url
 
 
 def test_empty_and_whitespace_source_reviews_do_not_approve(prospecting_app):
@@ -744,6 +957,165 @@ def test_company_record_requires_owner_approved_source_and_keeps_company_separat
     assert source_id > 0
 
 
+def test_company_business_channels_require_exact_publication_evidence_on_create_and_review(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    source_url = "https://example.com/company/contact-details"
+    base_payload = {
+        "company_name": "Published Contact Services Ltd",
+        "company_domain": "sample-services.example",
+        "website_url": "https://sample-services.example",
+        "source_urls": [source_url],
+        "source_evidence": "The approved page lists the company and public contact details.",
+    }
+
+    missing_confirmation = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        **base_payload,
+        "business_email": "office@sample-services.example",
+        "business_email_source_url": source_url,
+    })
+    assert missing_confirmation.status_code == 422
+
+    uncited_contact = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        **base_payload,
+        "business_email": "office@sample-services.example",
+        "business_email_source_url": "https://example.com/company/other-page",
+        "business_email_publication_confirmed": True,
+    })
+    assert uncited_contact.status_code == 422
+
+    created = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        **base_payload,
+        "business_email": "office@sample-services.example",
+        "business_email_source_url": source_url,
+        "business_email_publication_confirmed": True,
+        "business_phone": "+234 801 234 5678",
+        "business_phone_source_url": source_url,
+        "business_phone_publication_confirmed": True,
+    })
+    assert created.status_code == 201, created.text
+    company = created.json()
+    assert company["business_email"] == "office@sample-services.example"
+    assert company["business_email_source_url"] == source_url
+    assert company["business_phone"] == "+234 801 234 5678"
+    assert company["business_phone_source_url"] == source_url
+    created_event = client.get(
+        f"/api/admin/prospecting/events?entity_type=company&entity_id={company['id']}",
+        headers=staff_headers,
+    ).json()["items"][0]
+    assert {"business_email", "business_email_source_url", "business_phone", "business_phone_source_url"}.issubset(created_event["changed_fields"])
+    assert "business_email_publication_confirmed" not in created_event["changed_fields"]
+
+    changed_without_confirmation = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={
+            "business_email": "sales@sample-services.example",
+            "business_email_source_url": source_url,
+            "source_urls": [source_url],
+        },
+    )
+    assert changed_without_confirmation.status_code == 422
+
+    changed_with_unlisted_source = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={
+            "business_email": "sales@sample-services.example",
+            "business_email_source_url": "https://example.com/company/other-page",
+            "business_email_publication_confirmed": True,
+            "source_urls": [source_url],
+        },
+    )
+    assert changed_with_unlisted_source.status_code == 422
+
+    changed = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={
+            "business_email": "sales@sample-services.example",
+            "business_email_source_url": source_url,
+            "business_email_publication_confirmed": True,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["business_email"] == "sales@sample-services.example"
+
+    cleared = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={"business_email": None},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["business_email"] is None
+    assert cleared.json()["business_email_source_url"] is None
+
+
+def test_company_opt_out_suppresses_business_channels_without_duplicate_pending_suppressions(prospecting_app):
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    source_url = "https://example.com/company/shared-contact-details"
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Shared Contact Services Ltd",
+        "company_domain": "shared-services.example",
+        "business_email": "info@shared-services.example",
+        "business_email_source_url": source_url,
+        "business_email_publication_confirmed": True,
+        "business_phone": "+234 801 234 5678",
+        "business_phone_source_url": source_url,
+        "business_phone_publication_confirmed": True,
+        "source_urls": [source_url],
+        "source_evidence": "The page explicitly lists this company and its business contacts.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+
+    person_response = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
+        "company_id": company["id"],
+        "full_name": "Ada Example",
+        "email": "ada@shared-services.example",
+        "email_source_url": source_url,
+        "email_publication_confirmed": True,
+        "phone": "+234 801 234 5678",
+        "phone_source_url": source_url,
+        "phone_publication_confirmed": True,
+        "source_urls": [source_url],
+        "source_evidence": "The page lists Ada and explicitly publishes her work email and phone.",
+    })
+    assert person_response.status_code == 201, person_response.text
+
+    opted_out = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={"opted_out": True, "review_note": "The company requested no further prospecting contact."},
+    )
+    assert opted_out.status_code == 200, opted_out.text
+
+    suppressions = client.get("/api/admin/prospecting/suppressions?limit=100", headers=staff_headers).json()["items"]
+    assert len(suppressions) == 4
+    assert {row["email"] for row in suppressions if row["email"]} == {
+        "info@shared-services.example", "ada@shared-services.example",
+    }
+    assert {row["company_domain"] for row in suppressions if row["company_domain"]} == {"shared-services.example"}
+    assert {row["phone"] for row in suppressions if row["phone"]} == {"2348012345678"}
+
+    blocked_new_channel = client.put(
+        f"/api/admin/prospecting/companies/{company['id']}/review",
+        headers=staff_headers,
+        json={
+            "business_email": "new@shared-services.example",
+            "business_email_source_url": source_url,
+            "business_email_publication_confirmed": True,
+            "source_urls": [source_url],
+            "opted_out": True,
+        },
+    )
+    assert blocked_new_channel.status_code == 409
+
+    with session_factory() as db:
+        assert db.query(models.ProspectSuppression).count() == 4
+
+
 def test_person_email_requires_explicit_publication_evidence_and_company_link(prospecting_app):
     client, _session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
     _add_approved_source(client, owner_headers)
@@ -771,13 +1143,16 @@ def test_person_email_requires_explicit_publication_evidence_and_company_link(pr
         "source_evidence": "The page lists the person and company contact details.",
     })
     assert no_email_source.status_code == 422
-    assert "explicitly publishes" in no_email_source.text
+    assert "source page" in no_email_source.text
 
     missing_company = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
         "company_id": 9999,
         "full_name": "Ada Example",
+        "email": "ada.missing@cited-company.example",
+        "email_source_url": "https://example.com/company/cited/person",
+        "email_publication_confirmed": True,
         "source_urls": ["https://example.com/company/cited/person"],
-        "source_evidence": "The page lists the decision-maker and their role.",
+        "source_evidence": "The page explicitly lists the decision-maker and work email.",
     })
     assert missing_company.status_code == 404
 
@@ -879,8 +1254,11 @@ def test_company_domain_suppression_blocks_people_and_qualification(prospecting_
     person_response = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
         "company_id": company["id"],
         "full_name": "Existing Decision Maker",
+        "email": "decision-maker@restricted.example",
+        "email_source_url": source_url,
+        "email_publication_confirmed": True,
         "source_urls": [source_url],
-        "source_evidence": "The approved directory lists this person at the company.",
+        "source_evidence": "The approved directory lists this person and explicitly publishes the work email.",
     })
     assert person_response.status_code == 201, person_response.text
     person = person_response.json()
@@ -912,8 +1290,11 @@ def test_company_domain_suppression_blocks_people_and_qualification(prospecting_
     new_person = client.post("/api/admin/prospecting/people", headers=staff_headers, json={
         "company_id": company["id"],
         "full_name": "New Decision Maker",
+        "email": "new.person@restricted.example",
+        "email_source_url": source_url,
+        "email_publication_confirmed": True,
         "source_urls": [source_url],
-        "source_evidence": "The approved directory lists this other person at the company.",
+        "source_evidence": "The approved directory explicitly publishes this other person's work email.",
     })
     assert new_person.status_code == 409
     assert "opted out" in new_person.text
@@ -1139,6 +1520,45 @@ def test_prospecting_csv_parser_is_bounded_and_rejects_unknown_columns():
         parse_prospecting_csv(b"x" * (MAX_PROSPECTING_CSV_BYTES + 1))
 
 
+def test_business_discovery_returns_fit_reason_for_approved_catalog_results(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_business_queries", lambda **_kwargs: (["Lagos barbershops"], True))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Northside Barbers",
+            url="https://example.com/business/northside-barbers",
+            domain="example.com",
+            snippet="A barbershop serving customers in Lagos.",
+        ),
+    ])
+    monkeypatch.setattr(
+        prospecting,
+        "score_business_results",
+        lambda **_kwargs: ({1: {"fit_score": 77, "fit_reason": "The page identifies a barbershop serving Lagos."}}, {1}, True),
+    )
+
+    response = client.post("/api/admin/prospecting/businesses/discover", headers=staff_headers, json={
+        "business_type": "barbershops",
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "service_need": "online bookings",
+        "max_results": 6,
+    })
+    assert response.status_code == 202, response.text
+    result = response.json()["results"][0]
+    assert result["fit_score"] == 77
+    assert result["fit_reason"] == "The page identifies a barbershop serving Lagos."
+    assert result["queued_for_inspection"] is True
+    assert response.json()["queued_page_count"] == 1
+
+
 def test_web_search_is_staff_only_opt_in_and_results_are_transient(prospecting_app, monkeypatch):
     from app.prospecting_web_search import SearchResult
 
@@ -1228,6 +1648,50 @@ def test_company_and_competitor_research_does_not_require_an_icp_or_stage_result
         "focus": "find decision makers and email addresses",
     })
     assert invalid_person_lookup.status_code == 422
+
+
+def test_company_opted_out_activity_suppresses_business_email_domain_and_phone(prospecting_app):
+    client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _add_approved_source(client, owner_headers)
+    source_url = "https://example.com/company/activity-contact"
+    company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "Activity Opt-out Services Ltd",
+        "company_domain": "activity-services.example",
+        "business_email": "hello@activity-services.example",
+        "business_email_source_url": source_url,
+        "business_email_publication_confirmed": True,
+        "business_phone": "+234 801 234 5678",
+        "business_phone_source_url": source_url,
+        "business_phone_publication_confirmed": True,
+        "source_urls": [source_url],
+        "source_evidence": "The page publishes the company and its business email and phone.",
+    })
+    assert company_response.status_code == 201, company_response.text
+    company = company_response.json()
+
+    activity = client.post("/api/admin/prospecting/activities", headers=staff_headers, json={
+        "entity_type": "company",
+        "entity_id": company["id"],
+        "activity_type": "contact_attempt",
+        "channel": "phone",
+        "subject": "Opt-out received",
+        "outcome": "opted_out",
+        "body_text": "The company asked for no further prospecting contact.",
+    })
+    assert activity.status_code == 201, activity.text
+    assert activity.json()["status"] == "logged"
+
+    suppressions = client.get("/api/admin/prospecting/suppressions?limit=100", headers=staff_headers).json()["items"]
+    assert len(suppressions) == 3
+    assert {row["email"] for row in suppressions if row["email"]} == {"hello@activity-services.example"}
+    assert {row["company_domain"] for row in suppressions if row["company_domain"]} == {"activity-services.example"}
+    assert {row["phone"] for row in suppressions if row["phone"]} == {"2348012345678"}
+    company_activities = client.get(
+        f"/api/admin/prospecting/activities?entity_type=company&entity_id={company['id']}",
+        headers=staff_headers,
+    )
+    assert company_activities.status_code == 200
+    assert company_activities.json()["suppressed"] is True
 
 
 def test_manual_activity_history_and_opt_out_enforcement(prospecting_app):

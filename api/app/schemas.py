@@ -1039,6 +1039,7 @@ class MessageLogOut(BaseModel):
 # ---------------------------------------------------------------------------
 class ProspectingWebSearchIn(BaseModel):
     research_mode: Literal["prospects", "company", "competitors"] = "prospects"
+    business_type: Optional[str] = Field(None, max_length=120)
     segment_id: Optional[int] = Field(None, ge=1)
     company_name: Optional[str] = Field(None, max_length=200)
     market: str = Field(min_length=2, max_length=120)
@@ -1046,24 +1047,24 @@ class ProspectingWebSearchIn(BaseModel):
     focus: Optional[str] = Field(None, max_length=200)
     max_results: int = Field(default=8, ge=3, le=12)
 
-    @field_validator("market", "focus", "company_name")
+    @field_validator("market", "focus", "company_name", "business_type")
     @classmethod
-    def validate_company_search_terms(cls, value: Optional[str]) -> Optional[str]:
+    def validate_business_search_terms(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
         value = " ".join(value.split())
         if not value:
             return None
         if re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", value, re.I):
-            raise ValueError("Search only by business sector and market; do not enter personal contact details.")
-        if re.search(r"\b(email|phone|mobile|contact details|decision makers?|personal profiles?|people search)\b", value, re.I):
-            raise ValueError("This search is for companies only. Do not search for personal contact details or profiles.")
+            raise ValueError("Search only by business type and location; do not enter personal contact details.")
+        if re.search(r"\b(email addresses?|phone numbers?|mobile numbers?|contact details|decision makers?|personal profiles?|people search)\b", value, re.I):
+            raise ValueError("Search for businesses, not personal contact details or profiles.")
         return value
 
     @model_validator(mode="after")
     def validate_search_mode(self):
-        if self.research_mode == "prospects" and not self.segment_id:
-            raise ValueError("Select an active ICP when searching for potential customer companies.")
+        if self.research_mode == "prospects" and not (self.business_type or self.segment_id):
+            raise ValueError("Enter a business type to search; selecting an ICP is optional.")
         if self.research_mode in {"company", "competitors"} and not self.company_name:
             raise ValueError("Enter a company name for company or competitor research.")
         return self
@@ -1071,6 +1072,45 @@ class ProspectingWebSearchIn(BaseModel):
     @field_validator("country_code")
     @classmethod
     def normalize_search_country(cls, value: str) -> str:
+        value = value.strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", value):
+            raise ValueError("Country must be a two-letter ISO country code.")
+        return value
+
+
+class ProspectingBusinessDiscoveryIn(BaseModel):
+    """One staff-triggered business-category search; campaign/ICP is optional."""
+    business_type: str = Field(min_length=2, max_length=120)
+    market: str = Field(min_length=2, max_length=120)
+    country_code: str = Field(default="NG", min_length=2, max_length=2)
+    service_need: Optional[str] = Field(None, max_length=200)
+    segment_id: Optional[int] = Field(None, ge=1)
+    max_results: int = Field(default=8, ge=3, le=12)
+
+    @field_validator("business_type", "market", "service_need")
+    @classmethod
+    def validate_discovery_search_terms(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if not value:
+            return None
+        if re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", value, re.I):
+            raise ValueError("Search using business category and location only; do not enter contact details.")
+        if re.search(r"\b(email addresses?|phone numbers?|mobile numbers?|contact details|decision makers?|personal profiles?|people search)\b", value, re.I):
+            raise ValueError("Search for businesses, not personal contact details or profiles.")
+        return value
+
+    @field_validator("business_type")
+    @classmethod
+    def require_specific_business_type(cls, value: str) -> str:
+        if value.casefold() in {"business", "businesses", "company", "companies", "service", "services", "local business", "all businesses"}:
+            raise ValueError("Enter a business category, for example barbers, cleaning, roofing, HVAC or interior decor.")
+        return value
+
+    @field_validator("country_code")
+    @classmethod
+    def normalize_discovery_country(cls, value: str) -> str:
         value = value.strip().upper()
         if not re.fullmatch(r"[A-Z]{2}", value):
             raise ValueError("Country must be a two-letter ISO country code.")
@@ -1141,6 +1181,7 @@ class ProspectingActivityUpdate(BaseModel):
 
 class ProspectingSourceCreate(BaseModel):
     label: str = Field(min_length=2, max_length=160)
+    source_type: Literal["public_business_directory", "official_business_website"] = "public_business_directory"
     origin_url: str = Field(min_length=8, max_length=500)
     terms_url: Optional[str] = Field(None, max_length=1000)
     privacy_policy_url: Optional[str] = Field(None, max_length=1000)
@@ -1220,6 +1261,37 @@ class ProspectingSourceApprovalIn(BaseModel):
     def require_explicit_reviews(self):
         if not self.public_source_use_permitted or not self.terms_reviewed or not self.privacy_policy_reviewed:
             raise ValueError("Source approval requires explicit permission, terms, and privacy/policy review confirmations.")
+        return self
+
+
+class ProspectingSourcePolicyApprovalIn(BaseModel):
+    public_source_use_permitted: bool = False
+    terms_reviewed: bool = False
+    privacy_policy_reviewed: bool = False
+    terms_url: Optional[str] = Field(None, max_length=1000)
+    privacy_policy_url: Optional[str] = Field(None, max_length=1000)
+    permission_basis_evidence: str = Field(min_length=10, max_length=4000)
+    terms_review_evidence: str = Field(min_length=10, max_length=4000)
+    policy_review_evidence: str = Field(min_length=10, max_length=4000)
+    approval_note: str = Field(min_length=5, max_length=1000)
+
+    @field_validator("permission_basis_evidence", "terms_review_evidence", "policy_review_evidence", "approval_note")
+    @classmethod
+    def trim_policy_evidence(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("Policy review evidence and notes cannot be blank.")
+        return value
+
+    @field_validator("terms_url", "privacy_policy_url")
+    @classmethod
+    def validate_source_policy_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @model_validator(mode="after")
+    def require_explicit_policy_reviews(self):
+        if not self.public_source_use_permitted or not self.terms_reviewed or not self.privacy_policy_reviewed:
+            raise ValueError("Source-class approval requires explicit permission, terms, and privacy/policy review confirmations.")
         return self
 
 
@@ -1348,6 +1420,12 @@ class ProspectCompanyCreate(BaseModel):
     city: Optional[str] = Field(None, max_length=120)
     region: Optional[str] = Field(None, max_length=120)
     country_code: Optional[str] = Field(None, min_length=2, max_length=2)
+    business_email: Optional[EmailStr] = None
+    business_email_source_url: Optional[str] = Field(None, max_length=1000)
+    business_email_publication_confirmed: bool = False
+    business_phone: Optional[str] = Field(None, max_length=40)
+    business_phone_source_url: Optional[str] = Field(None, max_length=1000)
+    business_phone_publication_confirmed: bool = False
     source_urls: List[str] = Field(min_length=1, max_length=25)
     source_evidence: str = Field(min_length=10, max_length=4000)
     fit_score: Optional[int] = Field(None, ge=0, le=100)
@@ -1389,6 +1467,34 @@ class ProspectCompanyCreate(BaseModel):
             raise ValueError("Duplicate source-evidence links are not allowed.")
         return urls
 
+    @field_validator("business_email_source_url", "business_phone_source_url")
+    @classmethod
+    def validate_company_contact_source_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("business_phone")
+    @classmethod
+    def validate_business_phone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        digits = re.sub(r"\D", "", value)
+        if not re.fullmatch(r"\+?[0-9()./ -]{7,40}", value) or not 7 <= len(digits) <= 15:
+            raise ValueError("Business phone must be an explicitly published number; do not guess or normalize country codes.")
+        return value
+
+    @model_validator(mode="after")
+    def require_published_company_contact_sources(self):
+        if self.business_email and (not self.business_email_source_url or self.business_email_source_url not in self.source_urls or not self.business_email_publication_confirmed):
+            raise ValueError("A business email requires its exact source link in source_urls and explicit publication confirmation.")
+        if not self.business_email and (self.business_email_source_url or self.business_email_publication_confirmed):
+            raise ValueError("Business email source details are allowed only when an explicitly published email is recorded.")
+        if self.business_phone and (not self.business_phone_source_url or self.business_phone_source_url not in self.source_urls or not self.business_phone_publication_confirmed):
+            raise ValueError("A business phone requires its exact source link in source_urls and explicit publication confirmation.")
+        if not self.business_phone and (self.business_phone_source_url or self.business_phone_publication_confirmed):
+            raise ValueError("Business phone source details are allowed only when an explicitly published phone is recorded.")
+        return self
+
     @field_validator("country_code")
     @classmethod
     def normalize_country_code(cls, value: Optional[str]) -> Optional[str]:
@@ -1405,6 +1511,12 @@ class ProspectCompanyReviewIn(BaseModel):
     city: Optional[str] = Field(None, max_length=120)
     region: Optional[str] = Field(None, max_length=120)
     country_code: Optional[str] = Field(None, min_length=2, max_length=2)
+    business_email: Optional[EmailStr] = None
+    business_email_source_url: Optional[str] = Field(None, max_length=1000)
+    business_email_publication_confirmed: Optional[bool] = None
+    business_phone: Optional[str] = Field(None, max_length=40)
+    business_phone_source_url: Optional[str] = Field(None, max_length=1000)
+    business_phone_publication_confirmed: Optional[bool] = None
     source_urls: Optional[List[str]] = Field(None, min_length=1, max_length=25)
     source_evidence: Optional[str] = Field(None, max_length=4000)
     review_status: Optional[Literal["pending", "approved", "rejected"]] = None
@@ -1425,6 +1537,22 @@ class ProspectCompanyReviewIn(BaseModel):
     @classmethod
     def validate_review_company_website(cls, value: Optional[str]) -> Optional[str]:
         return _validate_public_evidence_url(value)
+
+    @field_validator("business_email_source_url", "business_phone_source_url")
+    @classmethod
+    def validate_review_company_contact_sources(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_public_evidence_url(value)
+
+    @field_validator("business_phone")
+    @classmethod
+    def validate_review_company_phone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        digits = re.sub(r"\D", "", value)
+        if not re.fullmatch(r"\+?[0-9()./ -]{7,40}", value) or not 7 <= len(digits) <= 15:
+            raise ValueError("Business phone must be an explicitly published number; do not guess or normalize country codes.")
+        return value
 
     @field_validator("source_urls")
     @classmethod
@@ -1449,6 +1577,9 @@ class ProspectPersonCreate(BaseModel):
     email: Optional[EmailStr] = None
     email_source_url: Optional[str] = Field(None, max_length=1000)
     email_publication_confirmed: bool = False
+    phone: Optional[str] = Field(None, max_length=40)
+    phone_source_url: Optional[str] = Field(None, max_length=1000)
+    phone_publication_confirmed: bool = False
     company_name: Optional[str] = Field(None, max_length=255)
     company_domain: Optional[str] = Field(None, max_length=255)
     profile_url: Optional[str] = Field(None, max_length=1000)
@@ -1486,10 +1617,21 @@ class ProspectPersonCreate(BaseModel):
             raise ValueError("Duplicate source-evidence links are not allowed.")
         return urls
 
-    @field_validator("email_source_url")
+    @field_validator("email_source_url", "phone_source_url")
     @classmethod
-    def validate_email_source_url(cls, value: Optional[str]) -> Optional[str]:
+    def validate_person_contact_source_url(cls, value: Optional[str]) -> Optional[str]:
         return _validate_public_evidence_url(value)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_person_business_phone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        digits = re.sub(r"\D", "", value)
+        if not re.fullmatch(r"\+?[0-9()./ -]{7,40}", value) or not 7 <= len(digits) <= 15:
+            raise ValueError("Phone must be an explicitly published work number; do not guess or normalize country codes.")
+        return value
 
     @field_validator("profile_url")
     @classmethod
@@ -1499,13 +1641,17 @@ class ProspectPersonCreate(BaseModel):
         return _validate_public_evidence_url(value)
 
     @model_validator(mode="after")
-    def require_published_email_source(self):
-        if self.email and (not self.email_source_url or self.email_source_url not in self.source_urls):
-            raise ValueError("An email may be captured only with the exact reviewed source link that explicitly publishes it.")
-        if self.email and not self.email_publication_confirmed:
-            raise ValueError("Confirm that the cited page explicitly publishes this email; do not infer or enrich it.")
-        if not self.email and self.email_source_url:
-            raise ValueError("An email-source link is only allowed when an explicitly published email is recorded.")
+    def require_published_work_contact(self):
+        if not self.email and not self.phone:
+            raise ValueError("A named contact needs at least one explicitly published business/work email or phone.")
+        if self.email and (not self.email_source_url or self.email_source_url not in self.source_urls or not self.email_publication_confirmed):
+            raise ValueError("A person email requires its exact cited source page and explicit publication confirmation.")
+        if not self.email and (self.email_source_url or self.email_publication_confirmed):
+            raise ValueError("Email source details are allowed only when an explicitly published email is recorded.")
+        if self.phone and (not self.phone_source_url or self.phone_source_url not in self.source_urls or not self.phone_publication_confirmed):
+            raise ValueError("A work phone requires its exact cited source page and explicit publication confirmation.")
+        if not self.phone and (self.phone_source_url or self.phone_publication_confirmed):
+            raise ValueError("Phone source details are allowed only when an explicitly published work phone is recorded.")
         return self
 
 
@@ -1515,6 +1661,9 @@ class ProspectReviewIn(BaseModel):
     email: Optional[EmailStr] = None
     email_source_url: Optional[str] = Field(None, max_length=1000)
     email_publication_confirmed: Optional[bool] = None
+    phone: Optional[str] = Field(None, max_length=40)
+    phone_source_url: Optional[str] = Field(None, max_length=1000)
+    phone_publication_confirmed: Optional[bool] = None
     company_id: Optional[int] = None
     source_urls: Optional[List[str]] = Field(None, min_length=1, max_length=25)
     source_evidence: Optional[str] = Field(None, max_length=4000)
@@ -1528,10 +1677,21 @@ class ProspectReviewIn(BaseModel):
     fit_notes: Optional[str] = Field(None, max_length=4000)
     opted_out: Optional[bool] = None
 
-    @field_validator("email_source_url")
+    @field_validator("email_source_url", "phone_source_url")
     @classmethod
-    def validate_person_email_source_url(cls, value: Optional[str]) -> Optional[str]:
+    def validate_person_contact_source_url(cls, value: Optional[str]) -> Optional[str]:
         return _validate_public_evidence_url(value)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_person_review_phone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        digits = re.sub(r"\D", "", value)
+        if not re.fullmatch(r"\+?[0-9()./ -]{7,40}", value) or not 7 <= len(digits) <= 15:
+            raise ValueError("Phone must be an explicitly published work number; do not guess or normalize country codes.")
+        return value
 
     @field_validator("source_urls")
     @classmethod
@@ -1559,17 +1719,7 @@ class ProspectReviewIn(BaseModel):
     @field_validator("profile_url")
     @classmethod
     def validate_profile_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return value
-        from urllib.parse import urlsplit
-        try:
-            parts = urlsplit(value)
-            port = parts.port
-        except ValueError:
-            raise ValueError("Profile links must be valid HTTPS URLs.")
-        if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password or port not in (None, 443):
-            raise ValueError("Profile links must be HTTPS URLs without credentials or non-standard ports.")
-        return value
+        return _validate_public_evidence_url(value)
 
 
 class ProspectingCSVImportRow(BaseModel):
@@ -1698,13 +1848,15 @@ class ProspectingCSVImportRow(BaseModel):
 class ProspectSuppressionIn(BaseModel):
     email: Optional[EmailStr] = None
     company_domain: Optional[str] = Field(None, max_length=255)
+    phone: Optional[str] = Field(None, max_length=40)
     reason: str = Field(min_length=2, max_length=120)
     evidence: str = Field(min_length=3, max_length=2000)
 
     @model_validator(mode="after")
     def exactly_one_identifier(self):
-        if bool(self.email) == bool(self.company_domain):
-            raise ValueError("Provide exactly one email address or company domain.")
+        supplied = sum(bool(value) for value in (self.email, self.company_domain, self.phone))
+        if supplied != 1:
+            raise ValueError("Provide exactly one email address, company domain, or phone number.")
         return self
 
     @field_validator("company_domain")
@@ -1719,6 +1871,17 @@ class ProspectSuppressionIn(BaseModel):
             value = value.encode("idna").decode("ascii")
         except UnicodeError:
             raise ValueError("Enter a valid company hostname.")
+        return value
+
+    @field_validator("phone")
+    @classmethod
+    def validate_suppression_phone(cls, value: Optional[str]) -> Optional[str]:
+        if not value:
+            return None
+        value = value.strip()
+        digits = re.sub(r"\D", "", value)
+        if not re.fullmatch(r"\+?[0-9()./ -]{7,40}", value) or not 7 <= len(digits) <= 15:
+            raise ValueError("Enter a valid published phone number, including its country code when known.")
         return value
 
     @field_validator("reason")

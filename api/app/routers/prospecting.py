@@ -50,6 +50,7 @@ from app.prospecting_csv import (
 from app.prospecting_crawler import (
     CrawlError,
     CrawlPolicyError,
+    ParsedBusiness,
     fetch_https,
     load_robots,
     parse_html_page,
@@ -60,8 +61,12 @@ from app.prospecting_crawler import (
 from app.rate_limit import check_rate_limit
 from app.prospecting_web_search import (
     WebSearchError,
+    business_category_matches,
+    business_exclusion_reason,
+    plan_business_queries,
     plan_company_queries,
     plan_company_research_queries,
+    score_business_results,
     score_company_results,
     search_company_web,
     is_supported_search_provider,
@@ -76,6 +81,10 @@ MAX_SOURCE_RUNS_PER_STAFF_PER_HOUR = 8
 SOURCE_LOCK_SECONDS = 300
 IMPORT_PREVIEW_TTL_SECONDS = 15 * 60
 MAX_PROSPECTING_IMPORTS_PER_STAFF_PER_HOUR = 10
+SOURCE_TYPES = {
+    "public_business_directory": "Public business directory",
+    "official_business_website": "Official business website",
+}
 
 
 @dataclass
@@ -114,6 +123,13 @@ def _hash_key(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
+def _source_text(value: Any, limit: int) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    return cleaned[:limit] or None
+
+
 def _normalized_email(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
@@ -142,14 +158,9 @@ def _safe_profile_url(value: Optional[str]) -> Optional[str]:
     if not value or len(value) > 1000:
         return None
     try:
-        parts = urlsplit(value.strip())
-        host = (parts.hostname or "").encode("idna").decode("ascii")
-        port = parts.port
-    except (UnicodeError, ValueError):
+        return schemas._validate_public_evidence_url(value)
+    except ValueError:
         return None
-    if parts.scheme.lower() != "https" or not host or parts.username or parts.password or port not in (None, 443):
-        return None
-    return value.strip()
 
 
 def _source_review_out(row: models.ProspectingSourceReview) -> dict[str, Any]:
@@ -165,12 +176,70 @@ def _source_review_out(row: models.ProspectingSourceReview) -> dict[str, Any]:
     }
 
 
+def _source_policy_review_out(row: models.ProspectingSourcePolicyReview) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "decision": row.decision,
+        "decision_note": row.decision_note,
+        "permission_basis_evidence": row.permission_basis_evidence,
+        "terms_review_evidence": row.terms_review_evidence,
+        "policy_review_evidence": row.policy_review_evidence,
+        "reviewed_by_id": row.reviewed_by_id,
+        "reviewed_at": _iso(row.reviewed_at),
+    }
+
+
+def _source_policy_out(
+    policy: Optional[models.ProspectingSourcePolicy],
+    source_type: str,
+    reviews: Optional[list[models.ProspectingSourcePolicyReview]] = None,
+) -> dict[str, Any]:
+    if policy is None:
+        return {
+            "id": None,
+            "source_type": source_type,
+            "status": "pending",
+            "use_permitted": False,
+            "terms_url": None,
+            "privacy_policy_url": None,
+            "permission_basis_evidence": None,
+            "terms_review_evidence": None,
+            "policy_review_evidence": None,
+            "approval_note": None,
+            "approved_by_id": None,
+            "approved_at": None,
+            "review_history": [],
+        }
+    return {
+        "id": policy.id,
+        "source_type": policy.source_type,
+        "status": policy.status,
+        "use_permitted": policy.use_permitted,
+        "terms_url": policy.terms_url,
+        "privacy_policy_url": policy.privacy_policy_url,
+        "permission_basis_evidence": policy.permission_basis_evidence,
+        "terms_review_evidence": policy.terms_review_evidence,
+        "policy_review_evidence": policy.policy_review_evidence,
+        "approval_note": policy.approval_note,
+        "decision_note": policy.decision_note,
+        "approved_by_id": policy.approved_by_id,
+        "approved_at": _iso(policy.approved_at),
+        "last_decided_by_id": policy.last_decided_by_id,
+        "last_decided_at": _iso(policy.last_decided_at),
+        "review_history": [_source_policy_review_out(row) for row in (reviews or [])],
+        "created_at": _iso(policy.created_at),
+        "updated_at": _iso(policy.updated_at),
+    }
+
+
 def _source_out(source: models.ProspectingSource, reviews: Optional[list[models.ProspectingSourceReview]] = None) -> dict[str, Any]:
     return {
         "id": source.id,
         "label": source.label,
         "origin_url": source.origin_url,
         "hostname": source.hostname,
+        "source_type": source.source_type,
+        "catalog_policy_id": source.catalog_policy_id,
         "terms_url": source.terms_url,
         "privacy_policy_url": source.privacy_policy_url,
         "permission_basis_evidence": source.permission_basis_evidence,
@@ -206,6 +275,12 @@ def _prospect_out(
         "job_title": prospect.job_title,
         "email": prospect.email,
         "email_source_url": prospect.email_source_url,
+        "phone": prospect.phone,
+        "phone_source_url": prospect.phone_source_url,
+        "source_type": prospect.source_type,
+        "auto_staged": prospect.auto_staged,
+        "follow_up_status": "ready_for_manual_follow_up" if prospect.auto_staged and not prospect.opted_out and prospect.review_status != "rejected" and bool(prospect.email or prospect.phone) else "not_ready",
+        "follow_up_label": "Ready for manual follow-up · verify cited business/contact evidence before contacting" if prospect.auto_staged and not prospect.opted_out and prospect.review_status != "rejected" and bool(prospect.email or prospect.phone) else "Manual review required",
         "company_name": company.company_name if company else prospect.company_name,
         "company_domain": company.company_domain if company and company.company_domain else prospect.company_domain,
         "company_city": company.city if company else None,
@@ -264,6 +339,14 @@ def _company_out(
         "website_url": company.website_url,
         "company_domain": company.company_domain,
         "industry": company.industry,
+        "business_email": company.business_email,
+        "business_email_source_url": company.business_email_source_url,
+        "business_phone": company.business_phone,
+        "business_phone_source_url": company.business_phone_source_url,
+        "source_type": company.source_type,
+        "auto_staged": company.auto_staged,
+        "follow_up_status": "ready_for_manual_follow_up" if company.auto_staged and not company.opted_out and company.review_status != "rejected" else "not_ready",
+        "follow_up_label": "Ready for manual follow-up · verify cited business/contact evidence before contacting" if company.auto_staged and not company.opted_out and company.review_status != "rejected" else "Manual review required",
         "description": company.description,
         "city": company.city,
         "region": company.region,
@@ -296,6 +379,7 @@ def _run_out(run: models.ProspectingDiscoveryRun, source_label: Optional[str] = 
         "page_urls": run.page_urls or [],
         "pages_requested": run.pages_requested,
         "pages_fetched": run.pages_fetched,
+        "companies_staged": run.companies_staged,
         "prospects_staged": run.prospects_staged,
         "suppressed_skipped": run.suppressed_skipped,
         "status": run.status,
@@ -315,6 +399,7 @@ def _page_out(page: models.ProspectingSourcePage) -> dict[str, Any]:
         "content_type": page.content_type,
         "title": page.title,
         "content_sha256": page.content_sha256,
+        "business_count": page.business_count,
         "contact_count": page.contact_count,
         "fetch_error": page.fetch_error,
         "fetched_at": _iso(page.fetched_at),
@@ -326,6 +411,7 @@ def _suppression_out(row: models.ProspectSuppression) -> dict[str, Any]:
         "id": row.id,
         "email": row.email_normalized,
         "company_domain": row.company_domain,
+        "phone": row.phone_normalized,
         "reason": row.reason,
         "evidence": row.evidence,
         "created_by_id": row.created_by_id,
@@ -383,24 +469,36 @@ def _add_suppression_if_missing(
     *,
     email: Optional[str] = None,
     company_domain: Optional[str] = None,
+    phone: Optional[str] = None,
     reason: str,
     evidence: str,
     actor_id: Optional[int],
 ) -> None:
     normalized_email = _normalized_email(email)
     normalized_domain = _normalized_domain(company_domain)
-    if normalized_email and not db.query(models.ProspectSuppression.id).filter_by(email_normalized=normalized_email).first():
+    normalized_phone = _normalized_phone(phone)
+
+    def suppression_exists(field: str, value: Optional[str]) -> bool:
+        if not value:
+            return False
+        persisted = db.query(models.ProspectSuppression.id).filter_by(**{field: value}).first()
+        pending = any(
+            isinstance(row, models.ProspectSuppression) and getattr(row, field) == value
+            for row in db.new
+        )
+        return bool(persisted or pending)
+
+    for field, value in (
+        ("email_normalized", normalized_email),
+        ("company_domain", normalized_domain),
+        ("phone_normalized", normalized_phone),
+    ):
+        if not value or suppression_exists(field, value):
+            continue
         db.add(models.ProspectSuppression(
-            email_normalized=normalized_email,
-            company_domain=None,
-            reason=reason[:120],
-            evidence=evidence[:2000],
-            created_by_id=actor_id,
-        ))
-    if normalized_domain and not db.query(models.ProspectSuppression.id).filter_by(company_domain=normalized_domain).first():
-        db.add(models.ProspectSuppression(
-            email_normalized=None,
-            company_domain=normalized_domain,
+            email_normalized=value if field == "email_normalized" else None,
+            company_domain=value if field == "company_domain" else None,
+            phone_normalized=value if field == "phone_normalized" else None,
             reason=reason[:120],
             evidence=evidence[:2000],
             created_by_id=actor_id,
@@ -453,13 +551,18 @@ def _check_activity_target(
     entity_type: str,
     entity_id: int,
     activity_type: Optional[str] = None,
+    channel: Optional[str] = None,
 ) -> bool:
     """Return whether target is suppressed; reject unknown targets."""
     if entity_type == "company":
         record = db.get(models.ProspectCompany, entity_id)
         if not record:
             raise HTTPException(status_code=404, detail="Company record not found.")
-        suppressed = bool(record.opted_out or _is_suppressed(db, None, record.company_domain))
+        suppressed = bool(
+            record.opted_out
+            or _is_suppressed(db, None, record.company_domain)
+            or (channel == "phone" and _is_suppressed(db, None, record.company_domain, record.business_phone))
+        )
     else:
         record = db.get(models.Prospect, entity_id)
         if not record:
@@ -469,6 +572,10 @@ def _check_activity_target(
             record.opted_out
             or (company and company.opted_out)
             or _is_suppressed(db, record.email, record.company_domain or (company.company_domain if company else None))
+            or (channel == "phone" and _is_suppressed(
+                db, None, record.company_domain or (company.company_domain if company else None),
+                record.phone or (company.business_phone if company else None),
+            ))
         )
     if suppressed and activity_type and activity_type != "note":
         raise HTTPException(status_code=409, detail="This record is opted out or suppressed. PEGTech cannot create a follow-up task, message draft or contact attempt for it.")
@@ -811,7 +918,7 @@ def _commit_prospecting_import(db: Session, staff: models.AdminUser, plan: _Pros
             _add_record_event(
                 db, entity_type="company", entity_id=company.id, event_type="created",
                 actor_id=staff.id,
-                changed_fields=["company_name", "company_domain", "segment_id", "website_url", "industry", "description", "city", "region", "country_code", "source_urls", "source_evidence"],
+                changed_fields=["company_name", "company_domain", "segment_id", "website_url", "industry", "business_email", "business_email_source_url", "business_phone", "business_phone_source_url", "description", "city", "region", "country_code", "source_urls", "source_evidence"],
                 after_state=_record_state(company),
             )
             companies_imported += 1
@@ -984,7 +1091,7 @@ def _approved_source_for_url(db: Session, url: str) -> models.ProspectingSource:
     source = db.query(models.ProspectingSource).filter_by(hostname=host).first()
     if not source:
         raise HTTPException(status_code=409, detail="Every source link must belong to a registered, owner-approved source.")
-    _ensure_source_approved(source)
+    _ensure_source_approved(db, source)
     try:
         validate_explicit_page_url(url, source.hostname)
     except CrawlPolicyError as exc:
@@ -1021,16 +1128,80 @@ def _enforce_user_rate_limit(action: str, user_id: int, limit: int, window_secon
         )
 
 
-def _ensure_source_approved(source: models.ProspectingSource) -> None:
+def _source_is_currently_approved(db: Session, source: models.ProspectingSource) -> bool:
     if source.status != "approved" or not source.use_permitted or not source.approved_by_id or not source.approved_at:
-        raise HTTPException(status_code=409, detail="This source is not owner-approved for public-page research.")
+        return False
     if not source.permission_basis_evidence or not source.terms_review_evidence or not source.policy_review_evidence:
-        raise HTTPException(status_code=409, detail="The source is missing required permission, terms, or privacy/policy review evidence.")
+        return False
+    policy = (
+        db.get(models.ProspectingSourcePolicy, source.catalog_policy_id)
+        if source.catalog_policy_id
+        else db.query(models.ProspectingSourcePolicy).filter_by(source_type=source.source_type).first()
+    )
+    if (
+        not policy
+        or policy.source_type != source.source_type
+        or policy.status != "approved"
+        or not policy.use_permitted
+        or not policy.approved_by_id
+        or not policy.approved_at
+        or not policy.permission_basis_evidence
+        or not policy.terms_review_evidence
+        or not policy.policy_review_evidence
+    ):
+        return False
+    return True
 
 
-def _is_suppressed(db: Session, email: Optional[str], company_domain: Optional[str] = None) -> bool:
+def _ensure_source_approved(db: Session, source: models.ProspectingSource) -> None:
+    if not _source_is_currently_approved(db, source):
+        if source.catalog_policy_id:
+            raise HTTPException(status_code=409, detail="This source or its owner-approved source-class policy is no longer approved.")
+        raise HTTPException(status_code=409, detail="This source is not owner-approved for public-page research.")
+
+
+def _normalized_phone(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    raw = " ".join(str(value).strip().split())
+    digits = re.sub(r"\D", "", raw)
+    if not 7 <= len(digits) <= 15:
+        return None
+    return digits
+
+
+def _find_prospect_by_phone(
+    db: Session,
+    phone: Optional[str],
+    *,
+    full_name: Optional[str] = None,
+    exclude_id: Optional[int] = None,
+) -> Optional[models.Prospect]:
+    normalized = _normalized_phone(phone)
+    if not normalized:
+        return None
+    normalized_name = " ".join(full_name.casefold().split()) if full_name else None
+    query = db.query(models.Prospect).filter(models.Prospect.phone.isnot(None))
+    if exclude_id is not None:
+        query = query.filter(models.Prospect.id != exclude_id)
+    return next((
+        row for row in query.order_by(models.Prospect.id).all()
+        if _normalized_phone(row.phone) == normalized
+        and (normalized_name is None or " ".join((row.full_name or "").casefold().split()) == normalized_name)
+    ), None)
+
+
+def _is_suppressed(
+    db: Session,
+    email: Optional[str],
+    company_domain: Optional[str] = None,
+    phone: Optional[str] = None,
+) -> bool:
     normalized_email = _normalized_email(email)
+    normalized_phone = _normalized_phone(phone)
     if normalized_email and db.query(models.ProspectSuppression.id).filter_by(email_normalized=normalized_email).first():
+        return True
+    if normalized_phone and db.query(models.ProspectSuppression.id).filter_by(phone_normalized=normalized_phone).first():
         return True
     email_domain = normalized_email.rsplit("@", 1)[-1] if normalized_email and "@" in normalized_email else None
     domains = {value for value in (_normalized_domain(company_domain), _normalized_domain(email_domain)) if value}
@@ -1038,6 +1209,12 @@ def _is_suppressed(db: Session, email: Optional[str], company_domain: Optional[s
         return True
     if normalized_email and db.query(models.Prospect.id).filter_by(email=normalized_email, opted_out=True).first():
         return True
+    if normalized_phone:
+        opted_out_phones = db.query(models.Prospect.phone).filter(
+            models.Prospect.opted_out.is_(True), models.Prospect.phone.isnot(None),
+        ).all()
+        if any(_normalized_phone(row[0]) == normalized_phone for row in opted_out_phones):
+            return True
     return False
 
 
@@ -1069,26 +1246,56 @@ def _find_company(db: Session, company_name: Optional[str], company_domain: Opti
     return None
 
 
-def _ensure_company_record(
+def _upsert_auto_business(
     db: Session,
     run: models.ProspectingDiscoveryRun,
     page_url: str,
-    company_name: Optional[str],
-    company_domain: Optional[str] = None,
-) -> Optional[models.ProspectCompany]:
-    name = (company_name or "").strip()[:255]
-    if not name:
-        return None
-    domain = _normalized_domain(company_domain)
+    business: ParsedBusiness,
+    source_type: str,
+    fit_context: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[models.ProspectCompany], bool, bool]:
+    """Stage one structured, publicly described business; return company/new/suppressed."""
+    name = " ".join((business.company_name or "").split())[:255]
+    if len(name) < 2:
+        return None, False, False
+    domain = _normalized_domain(business.company_domain)
+    if domain and _is_suppressed(db, None, domain):
+        return None, False, True
+    email = _normalized_email(business.business_email)
+    phone = business.business_phone.strip()[:40] if business.business_phone else None
+    if email and _is_suppressed(db, email, domain):
+        email = None
+    if phone and _is_suppressed(db, None, domain, phone):
+        phone = None
+    website_url = _safe_profile_url(business.website_url)
     company = _find_company(db, name, domain)
+    result_created = company is None
     if company:
+        if company.opted_out or _is_suppressed(db, None, company.company_domain):
+            return None, False, True
         before_state = _record_state(company)
         changed_fields: list[str] = []
         urls = list(company.source_urls or [])
         if page_url not in urls:
-            urls.append(page_url)
-            company.source_urls = urls[:25]
+            company.source_urls = (urls + [page_url])[:25]
             changed_fields.append("source_urls")
+        for field, value in (
+            ("website_url", website_url),
+            ("company_domain", domain),
+            ("industry", _source_text(business.industry, 160)),
+            ("business_email", email),
+            ("business_email_source_url", page_url if email else None),
+            ("business_phone", phone),
+            ("business_phone_source_url", page_url if phone else None),
+            ("source_type", source_type),
+            ("description", _source_text(business.description, 1000)),
+            ("city", _source_text(business.city, 120)),
+            ("region", _source_text(business.region, 120)),
+            ("country_code", (business.country_code or "").strip().upper() or None),
+        ):
+            if value and not getattr(company, field):
+                setattr(company, field, value)
+                changed_fields.append(field)
         if not company.segment_id and run.segment_id:
             company.segment_id = run.segment_id
             changed_fields.append("segment_id")
@@ -1098,18 +1305,39 @@ def _ensure_company_record(
                 actor_id=run.created_by_id, changed_fields=changed_fields,
                 before_state=before_state, after_state=_record_state(company),
             )
-        return company
+        return company, False, False
 
+    context = fit_context or {}
+    fit_score = context.get("fit_score")
+    fit_reason = context.get("fit_reason")
+    evidence = (
+        f"Auto-staged from structured business information explicitly published on a {source_type.replace('_', ' ')} page. "
+        "Staff must check the cited page and contact details before first follow-up."
+    )
     company = models.ProspectCompany(
         segment_id=run.segment_id,
         discovery_run_id=run.id,
         dedupe_key=_company_dedupe_key(name, domain),
         company_name=name,
+        website_url=website_url,
         company_domain=domain,
+        industry=_source_text(business.industry, 160),
+        business_email=email,
+        business_email_source_url=page_url if email else None,
+        business_phone=phone,
+        business_phone_source_url=page_url if phone else None,
+        source_type=source_type,
+        auto_staged=True,
+        description=_source_text(business.description, 1000),
+        city=_source_text(business.city, 120),
+        region=_source_text(business.region, 120),
+        country_code=(business.country_code or "").strip().upper() or None,
         source_urls=[page_url],
-        source_evidence="Company name was identified in published contact data on this owner-approved page; company-level human verification is pending.",
+        source_evidence=evidence,
         review_status="pending",
         fit_status="pending",
+        fit_score=fit_score if isinstance(fit_score, int) and 0 <= fit_score <= 100 else None,
+        fit_notes=f"AI triage — unverified: {fit_reason}"[:4000] if isinstance(fit_reason, str) and fit_reason.strip() else None,
         opted_out=False,
         created_by_id=run.created_by_id,
     )
@@ -1118,81 +1346,103 @@ def _ensure_company_record(
     _add_record_event(
         db, entity_type="company", entity_id=company.id, event_type="created",
         actor_id=run.created_by_id,
-        changed_fields=["company_name", "company_domain", "segment_id", "source_urls", "source_evidence"],
+        changed_fields=["company_name", "website_url", "company_domain", "business_email", "business_phone", "source_type", "segment_id", "source_urls", "source_evidence"],
         after_state=_record_state(company),
     )
-    return company
+    return company, result_created, False
 
 
 def _apply_contact(
     db: Session,
     run: models.ProspectingDiscoveryRun,
     page_url: str,
-    source_page_title: Optional[str],
+    source_type: str,
     contact: Any,
     seen: dict[str, models.Prospect],
+    company: Optional[models.ProspectCompany] = None,
 ) -> tuple[bool, bool]:
-    """Return (newly_staged, suppressed_or_opted_out)."""
+    """Stage only named contacts with an explicitly published work email or phone."""
+    full_name = " ".join((contact.full_name or "").split())[:200]
     email = _normalized_email(contact.email)
-    if not email:
+    phone = _normalized_phone(contact.phone)
+    if not full_name or (not email and not phone):
         return False, False
-    if _is_suppressed(db, email):
+    domain = _normalized_domain(getattr(contact, "company_domain", None))
+    if email and _is_suppressed(db, email, domain):
+        email = None
+    if phone and _is_suppressed(db, None, domain, phone):
+        phone = None
+    if not email and not phone:
         return False, True
 
-    dedupe_key = _hash_key(f"email:{email}")
-    existing = seen.get(email) or db.query(models.Prospect).filter_by(dedupe_key=dedupe_key).first()
-    if existing and existing.opted_out:
+    company = company or _find_company(db, getattr(contact, "company_name", None), domain)
+    if company and (company.opted_out or _is_suppressed(db, email, company.company_domain, phone)):
         return False, True
-    company = db.get(models.ProspectCompany, existing.company_id) if existing and existing.company_id else _find_company(db, contact.company_name)
-    if company and (company.opted_out or _is_suppressed(db, email, company.company_domain)):
-        return False, True
-    if company:
-        company = _ensure_company_record(db, run, page_url, company.company_name, company.company_domain)
-    # A contact's company-name text is not a company record. Link only when a
-    # separately created company is already matched; staff can stage/review a
-    # company explicitly through the company workflow or a company CSV row.
-    if company and (company.opted_out or _is_suppressed(db, email, company.company_domain)):
+    normalized_name = " ".join(full_name.casefold().split())
+    phone_seen_key = f"phone:{phone}:{normalized_name}" if phone else None
+    dedupe_key = _hash_key(f"email:{email}") if email else _hash_key(phone_seen_key or "")
+    email_match = db.query(models.Prospect).filter(func.lower(models.Prospect.email) == email).first() if email else None
+    phone_match = _find_prospect_by_phone(db, phone, full_name=full_name) if phone else None
+    email_identity = (seen.get(email) if email else None) or email_match
+    phone_identity = (seen.get(phone_seen_key) if phone_seen_key else None) or phone_match
+    if email and phone_identity:
+        phone_identity_email = _normalized_email(phone_identity.email)
+        identity_conflict = bool(phone_identity_email and phone_identity_email != email)
+        if identity_conflict or (email_identity and email_identity is not phone_identity):
+            # Keep the source-published number, but never merge records because
+            # two named contacts happen to share a phone number.
+            phone_identity = None
+    existing = email_identity or phone_identity or db.query(models.Prospect).filter_by(dedupe_key=dedupe_key).first()
+    if existing and (existing.opted_out or _is_suppressed(db, existing.email, existing.company_domain, existing.phone)):
         return False, True
     if existing:
         before_state = _record_state(existing)
         changed_fields: list[str] = []
         urls = list(existing.source_urls or [])
         if page_url not in urls:
-            urls.append(page_url)
-            existing.source_urls = urls[:25]
+            existing.source_urls = (urls + [page_url])[:25]
             changed_fields.append("source_urls")
-        if not existing.email_source_url:
+        if email and not existing.email:
+            existing.email = email
             existing.email_source_url = page_url
-            changed_fields.append("email_source_url")
+            changed_fields.extend(["email", "email_source_url"])
+        if phone and not existing.phone:
+            existing.phone = contact.phone[:40]
+            existing.phone_source_url = page_url
+            changed_fields.extend(["phone", "phone_source_url"])
         if company and not existing.company_id:
             existing.company_id = company.id
             existing.company_name = company.company_name
             existing.company_domain = company.company_domain
             changed_fields.extend(["company_id", "company_name", "company_domain"])
-        elif not existing.company_name and contact.company_name:
-            existing.company_name = contact.company_name[:255]
-            changed_fields.append("company_name")
         if changed_fields:
             _add_record_event(
                 db, entity_type="person", entity_id=existing.id, event_type="source_updated",
                 actor_id=run.created_by_id, changed_fields=changed_fields,
                 before_state=before_state, after_state=_record_state(existing),
             )
-        seen[email] = existing
+        seen[email or phone_seen_key or ""] = existing
         return False, False
 
-    evidence = "Email address was explicitly published on this owner-approved page; human verification is pending."
+    evidence = (
+        f"The named contact and a published business/work email or phone were explicitly present on this {source_type.replace('_', ' ')} page. "
+        "Staff must check the citation and work-contact context before first follow-up."
+    )
     prospect = models.Prospect(
         company_id=company.id if company else None,
         discovery_run_id=run.id,
         dedupe_key=dedupe_key,
-        full_name=(contact.full_name or "")[:200] or None,
-        job_title=(contact.job_title or "")[:255] or None,
+        full_name=full_name,
+        job_title=_source_text(getattr(contact, "job_title", None), 255),
         email=email,
-        email_source_url=page_url,
-        company_name=(company.company_name if company else contact.company_name or source_page_title or "")[:255] or None,
-        company_domain=company.company_domain if company else None,
-        profile_url=_safe_profile_url(contact.profile_url),
+        email_source_url=page_url if email else None,
+        phone=(contact.phone or "")[:40] if phone else None,
+        phone_source_url=page_url if phone else None,
+        source_type=source_type,
+        auto_staged=True,
+        company_name=(company.company_name if company else getattr(contact, "company_name", None) or "")[:255] or None,
+        company_domain=company.company_domain if company else domain,
+        profile_url=_safe_profile_url(getattr(contact, "profile_url", None)),
         source_urls=[page_url],
         source_evidence=evidence,
         review_status="pending",
@@ -1205,11 +1455,38 @@ def _apply_contact(
     _add_record_event(
         db, entity_type="person", entity_id=prospect.id, event_type="created",
         actor_id=run.created_by_id,
-        changed_fields=["full_name", "job_title", "email", "email_source_url", "company_id", "source_urls", "source_evidence"],
+        changed_fields=["full_name", "job_title", "email", "email_source_url", "phone", "phone_source_url", "company_id", "source_urls", "source_evidence"],
         after_state=_record_state(prospect),
     )
-    seen[email] = prospect
+    seen[email or phone_seen_key or ""] = prospect
     return True, False
+
+
+def _business_matches_run(
+    business: ParsedBusiness,
+    *,
+    run_context: dict[str, Any],
+    page_url: str,
+    source_type: str,
+) -> bool:
+    requested_type = run_context.get("business_type")
+    if not isinstance(requested_type, str) or not requested_type.strip():
+        return True
+    evidence_text = " ".join(part for part in (business.company_name, business.industry, business.description) if part)
+    if business_exclusion_reason(evidence_text):
+        return False
+    if not business_category_matches(evidence_text, requested_type):
+        return False
+    requested_country = run_context.get("country_code")
+    if isinstance(requested_country, str) and business.country_code and business.country_code.upper() != requested_country.upper():
+        return False
+    if source_type == "official_business_website":
+        page_host = _normalized_domain(urlsplit(page_url).hostname)
+        # The source class is only applied to the business's own site; a third-party
+        # publisher or directory cannot be relabelled as the prospect's official site.
+        if not page_host or _normalized_domain(business.company_domain) != page_host:
+            return False
+    return True
 
 
 def _record_request_attempt(
@@ -1335,8 +1612,29 @@ def create_company(
             domain = _normalized_domain(urlsplit(payload.website_url).hostname)
         except ValueError:
             domain = None
-    if domain and db.query(models.ProspectSuppression.id).filter_by(company_domain=domain).first():
-        raise HTTPException(status_code=409, detail="This company domain is on PEGTech's local suppression ledger.")
+    business_email = _normalized_email(str(payload.business_email) if payload.business_email else None)
+    business_phone = _normalized_phone(payload.business_phone)
+    if payload.business_phone and not business_phone:
+        raise HTTPException(status_code=422, detail="The published business phone is invalid.")
+    if _is_suppressed(db, business_email, domain, business_phone):
+        raise HTTPException(status_code=409, detail="This company domain or business contact is on PEGTech's local suppression ledger.")
+
+    business_email_source_url = None
+    if business_email:
+        business_email_source_url = _validate_approved_source_urls(db, [payload.business_email_source_url])[0]
+        if business_email_source_url not in set(source_urls) or not payload.business_email_publication_confirmed:
+            raise HTTPException(status_code=422, detail="A business email requires its exact cited source page and explicit publication confirmation.")
+    elif payload.business_email_source_url:
+        raise HTTPException(status_code=422, detail="A business-email source link is allowed only when a published business email is recorded.")
+
+    business_phone_source_url = None
+    if business_phone:
+        business_phone_source_url = _validate_approved_source_urls(db, [payload.business_phone_source_url])[0]
+        if business_phone_source_url not in set(source_urls) or not payload.business_phone_publication_confirmed:
+            raise HTTPException(status_code=422, detail="A business phone requires its exact cited source page and explicit publication confirmation.")
+    elif payload.business_phone_source_url:
+        raise HTTPException(status_code=422, detail="A business-phone source link is allowed only when a published business phone is recorded.")
+
     key = _company_dedupe_key(payload.company_name, domain)
     duplicate = db.query(models.ProspectCompany).filter_by(dedupe_key=key).first()
     if duplicate:
@@ -1348,6 +1646,10 @@ def create_company(
         website_url=payload.website_url,
         company_domain=domain,
         industry=payload.industry,
+        business_email=business_email,
+        business_email_source_url=business_email_source_url,
+        business_phone=payload.business_phone.strip() if business_phone else None,
+        business_phone_source_url=business_phone_source_url,
         description=payload.description,
         city=payload.city,
         region=payload.region,
@@ -1367,7 +1669,7 @@ def create_company(
         _add_record_event(
             db, entity_type="company", entity_id=company.id, event_type="created",
             actor_id=staff.id,
-            changed_fields=["company_name", "segment_id", "website_url", "company_domain", "industry", "description", "city", "region", "country_code", "source_urls", "source_evidence", "fit_score", "fit_notes"],
+            changed_fields=["company_name", "segment_id", "website_url", "company_domain", "industry", "business_email", "business_email_source_url", "business_phone", "business_phone_source_url", "description", "city", "region", "country_code", "source_urls", "source_evidence", "fit_score", "fit_notes"],
             after_state=_record_state(company),
         )
         db.commit()
@@ -1422,6 +1724,97 @@ def review_company(
     if "country_code" in updates and updates["country_code"]:
         company.country_code = updates["country_code"].upper()
 
+    current_business_email = company.business_email
+    current_business_email_source = company.business_email_source_url
+    if "business_email" in updates:
+        business_email = _normalized_email(str(updates["business_email"]) if updates["business_email"] else None)
+        if updates["business_email"] and not business_email:
+            raise HTTPException(status_code=422, detail="The business email address is invalid.")
+        email_source = updates.get("business_email_source_url", current_business_email_source)
+        if business_email:
+            email_changed = business_email != current_business_email
+            email_source_changed = email_source != current_business_email_source
+            if email_changed or email_source_changed:
+                if updates.get("business_email_publication_confirmed") is not True:
+                    raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business email.")
+                if not email_source:
+                    raise HTTPException(status_code=422, detail="A new or changed business email requires its exact cited source page.")
+                email_source = _validate_approved_source_urls(db, [email_source])[0]
+                if email_source not in set(company.source_urls or []):
+                    raise HTTPException(status_code=422, detail="The business-email source page must also appear in the company's source links.")
+            if (company.opted_out or updates.get("opted_out") is True) and email_changed:
+                raise HTTPException(status_code=409, detail="An opted-out company cannot be assigned a new business email.")
+            if _is_suppressed(db, business_email, company.company_domain):
+                raise HTTPException(status_code=409, detail="This business email or company domain is on PEGTech's local suppression ledger.")
+            company.business_email = business_email
+            company.business_email_source_url = email_source
+        else:
+            if updates.get("business_email_source_url"):
+                raise HTTPException(status_code=422, detail="A business-email source link is allowed only when a business email is recorded.")
+            company.business_email = None
+            company.business_email_source_url = None
+    elif "business_email_source_url" in updates:
+        if not company.business_email:
+            raise HTTPException(status_code=422, detail="A business-email source link is allowed only when a business email is recorded.")
+        email_source = updates["business_email_source_url"]
+        if not email_source:
+            raise HTTPException(status_code=422, detail="Clear the business email and its source URL together.")
+        if email_source != current_business_email_source:
+            if updates.get("business_email_publication_confirmed") is not True:
+                raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business email.")
+            email_source = _validate_approved_source_urls(db, [email_source])[0]
+        if email_source not in set(company.source_urls or []):
+            raise HTTPException(status_code=422, detail="The business-email source page must also appear in the company's source links.")
+        company.business_email_source_url = email_source
+
+    current_business_phone = company.business_phone
+    current_business_phone_source = company.business_phone_source_url
+    if "business_phone" in updates:
+        business_phone = _normalized_phone(updates["business_phone"])
+        if updates["business_phone"] and not business_phone:
+            raise HTTPException(status_code=422, detail="The published business phone is invalid.")
+        phone_source = updates.get("business_phone_source_url", current_business_phone_source)
+        if business_phone:
+            phone_changed = business_phone != _normalized_phone(current_business_phone)
+            phone_source_changed = phone_source != current_business_phone_source
+            if phone_changed or phone_source_changed:
+                if updates.get("business_phone_publication_confirmed") is not True:
+                    raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business phone.")
+                if not phone_source:
+                    raise HTTPException(status_code=422, detail="A new or changed business phone requires its exact cited source page.")
+                phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+                if phone_source not in set(company.source_urls or []):
+                    raise HTTPException(status_code=422, detail="The business-phone source page must also appear in the company's source links.")
+            if (company.opted_out or updates.get("opted_out") is True) and phone_changed:
+                raise HTTPException(status_code=409, detail="An opted-out company cannot be assigned a new business phone.")
+            if _is_suppressed(db, None, company.company_domain, business_phone):
+                raise HTTPException(status_code=409, detail="This business phone or company domain is on PEGTech's local suppression ledger.")
+            company.business_phone = str(updates["business_phone"]).strip()
+            company.business_phone_source_url = phone_source
+        else:
+            if updates.get("business_phone_source_url"):
+                raise HTTPException(status_code=422, detail="A business-phone source link is allowed only when a business phone is recorded.")
+            company.business_phone = None
+            company.business_phone_source_url = None
+    elif "business_phone_source_url" in updates:
+        if not company.business_phone:
+            raise HTTPException(status_code=422, detail="A business-phone source link is allowed only when a business phone is recorded.")
+        phone_source = updates["business_phone_source_url"]
+        if not phone_source:
+            raise HTTPException(status_code=422, detail="Clear the business phone and its source URL together.")
+        if phone_source != current_business_phone_source:
+            if updates.get("business_phone_publication_confirmed") is not True:
+                raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business phone.")
+            phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+        if phone_source not in set(company.source_urls or []):
+            raise HTTPException(status_code=422, detail="The business-phone source page must also appear in the company's source links.")
+        company.business_phone_source_url = phone_source
+
+    if company.business_email and company.business_email_source_url not in set(company.source_urls or []):
+        raise HTTPException(status_code=422, detail="Keep the business email's published source page in the company's recorded source links.")
+    if company.business_phone and company.business_phone_source_url not in set(company.source_urls or []):
+        raise HTTPException(status_code=422, detail="Keep the business phone's published source page in the company's recorded source links.")
+
     if (
         updates.get("review_status") == "approved"
         or updates.get("fit_status") == "fit"
@@ -1462,25 +1855,30 @@ def review_company(
         company.opted_out = bool(updates["opted_out"])
         if company.opted_out:
             evidence = (updates.get("review_note") or company.review_note or "Company requested no further prospecting contact.").strip()[:2000]
-            if company.company_domain and not db.query(models.ProspectSuppression.id).filter_by(company_domain=company.company_domain).first():
-                db.add(models.ProspectSuppression(company_domain=company.company_domain, email_normalized=None, reason="company opted out", evidence=evidence, created_by_id=staff.id))
+            _add_suppression_if_missing(
+                db, email=company.business_email, company_domain=company.company_domain,
+                phone=company.business_phone, reason="company opted out",
+                evidence=evidence, actor_id=staff.id,
+            )
             people = db.query(models.Prospect).filter_by(company_id=company.id).all()
             for person in people:
                 _mark_person_suppressed(db, person, staff.id)
-                normalized = _normalized_email(person.email)
-                if normalized and not db.query(models.ProspectSuppression.id).filter_by(email_normalized=normalized).first():
-                    db.add(models.ProspectSuppression(email_normalized=normalized, company_domain=None, reason="company opted out", evidence=evidence, created_by_id=staff.id))
+                _add_suppression_if_missing(
+                    db, email=person.email, phone=person.phone, reason="company opted out",
+                    evidence=evidence, actor_id=staff.id,
+                )
 
     company.updated_at = _now()
     if not before_state["opted_out"] and company.opted_out:
         event_type = "suppressed"
-    elif {"source_urls", "source_evidence", "segment_id", "company_domain"} & set(updates):
+    elif {"source_urls", "source_evidence", "segment_id", "company_domain", "business_email", "business_email_source_url", "business_phone", "business_phone_source_url"} & set(updates):
         event_type = "source_updated"
     else:
         event_type = "review_updated"
+    changed_fields = [field for field in updates if field not in {"business_email_publication_confirmed", "business_phone_publication_confirmed"}]
     _add_record_event(
         db, entity_type="company", entity_id=company.id,
-        event_type=event_type, actor_id=staff.id, changed_fields=list(updates),
+        event_type=event_type, actor_id=staff.id, changed_fields=changed_fields,
         before_state=before_state, after_state=_record_state(company),
     )
     try:
@@ -1507,8 +1905,11 @@ def create_person(
         raise HTTPException(status_code=409, detail="This company is opted out of further prospecting.")
     source_urls = _validate_approved_source_urls(db, payload.source_urls)
     email = _normalized_email(str(payload.email)) if payload.email else None
-    if _is_suppressed(db, email, company.company_domain):
-        raise HTTPException(status_code=409, detail="This email or company domain is on PEGTech's local suppression ledger.")
+    phone = _normalized_phone(payload.phone)
+    if payload.phone and not phone:
+        raise HTTPException(status_code=422, detail="The work phone number is invalid.")
+    if _is_suppressed(db, email, company.company_domain, phone):
+        raise HTTPException(status_code=409, detail="This email, work phone, or company domain is on PEGTech's local suppression ledger.")
     email_source_url = None
     if email:
         email_source_url = _validate_approved_source_urls(db, [payload.email_source_url])[0]
@@ -1517,6 +1918,13 @@ def create_person(
             raise HTTPException(status_code=422, detail="The email-source link must also appear in the person's recorded source links.")
     elif payload.email_source_url:
         raise HTTPException(status_code=422, detail="An email-source link is allowed only when a source explicitly publishes the email.")
+    phone_source_url = None
+    if phone:
+        phone_source_url = _validate_approved_source_urls(db, [payload.phone_source_url])[0]
+        if phone_source_url not in set(source_urls) or not payload.phone_publication_confirmed:
+            raise HTTPException(status_code=422, detail="A work phone requires its exact cited source page and explicit publication confirmation.")
+    elif payload.phone_source_url:
+        raise HTTPException(status_code=422, detail="A phone-source link is allowed only when an explicitly published work phone is recorded.")
 
     key = _hash_key(f"email:{email}") if email else _hash_key(f"person:{company.id}:{' '.join(payload.full_name.casefold().split())}")
     duplicate = db.query(models.Prospect).filter_by(dedupe_key=key).first()
@@ -1530,6 +1938,8 @@ def create_person(
         job_title=payload.job_title,
         email=email,
         email_source_url=email_source_url,
+        phone=payload.phone if phone else None,
+        phone_source_url=phone_source_url,
         company_name=company.company_name,
         company_domain=company.company_domain,
         profile_url=payload.profile_url,
@@ -1546,7 +1956,7 @@ def create_person(
         _add_record_event(
             db, entity_type="person", entity_id=person.id, event_type="created",
             actor_id=staff.id,
-            changed_fields=["company_id", "full_name", "job_title", "email", "email_source_url", "profile_url", "source_urls", "source_evidence"],
+            changed_fields=["company_id", "full_name", "job_title", "email", "email_source_url", "phone", "phone_source_url", "profile_url", "source_urls", "source_evidence"],
             after_state=_record_state(person),
         )
         db.commit()
@@ -1593,15 +2003,24 @@ def search_company_candidates(
         db,
         payload.segment_id,
         require_active=payload.research_mode == "prospects",
-    )
-    if payload.research_mode == "prospects" and not segment:
-        raise HTTPException(status_code=404, detail="An active campaign segment is required for prospect discovery.")
+    ) if payload.segment_id else None
+    if payload.segment_id and not segment:
+        raise HTTPException(status_code=404, detail="The selected campaign segment was not found or is inactive.")
+    if payload.research_mode == "prospects" and not payload.business_type and not segment:
+        raise HTTPException(status_code=422, detail="Enter a business type; choosing an ICP is optional.")
     _enforce_user_rate_limit(
         "web-search", staff.id,
         PROSPECTING_MAX_WEB_SEARCHES_PER_STAFF_PER_HOUR,
         window_seconds=3600,
     )
-    if payload.research_mode == "prospects":
+    if payload.research_mode == "prospects" and payload.business_type:
+        queries = plan_business_queries(
+            business_type=payload.business_type,
+            location=payload.market,
+            need=payload.focus,
+        )
+        query_planned_by_ai = False
+    elif payload.research_mode == "prospects":
         assert segment is not None
         queries, query_planned_by_ai = plan_company_queries(
             segment_name=segment.name,
@@ -1625,7 +2044,22 @@ def search_company_candidates(
         logger.warning("prospecting web search failed for staff_id=%s provider=%s", staff.id, PROSPECTING_SEARCH_PROVIDER)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    if payload.research_mode == "prospects" and segment is not None:
+    eligible_indexes: set[int] = set()
+    if payload.research_mode == "prospects" and payload.business_type:
+        catalog_sources = [
+            source for source in db.query(models.ProspectingSource).filter_by(status="approved", use_permitted=True).all()
+            if _source_is_currently_approved(db, source)
+        ]
+        catalog = {source.hostname.casefold().rstrip("."): source for source in catalog_sources}
+        allowed_results = [result for result in results if result.domain.casefold().rstrip(".") in catalog]
+        scores, eligible_indexes, results_scored_by_ai = score_business_results(
+            business_type=payload.business_type,
+            location=payload.market,
+            need=payload.focus,
+            results=allowed_results,
+        )
+        results = allowed_results
+    elif payload.research_mode == "prospects" and segment is not None:
         scores, results_scored_by_ai = score_company_results(
             segment_name=segment.name,
             market=payload.market,
@@ -1640,6 +2074,10 @@ def search_company_candidates(
         item["result_index"] = index
         item["fit_score"] = scores.get(index, {}).get("fit_score")
         item["fit_reason"] = scores.get(index, {}).get("fit_reason")
+        if payload.research_mode == "prospects" and payload.business_type:
+            item["suggested_relevant"] = index in eligible_indexes
+            source = next((source for source in catalog_sources if source.hostname.casefold().rstrip(".") == result.domain.casefold().rstrip(".")), None)
+            item["source_type"] = source.source_type if source else None
         result_items.append(item)
     return {
         "research_mode": payload.research_mode,
@@ -1655,6 +2093,243 @@ def search_company_candidates(
             "Prospect search cards are transient. A staff member must verify the cited page, and its exact host must be owner-approved before a company can be staged in PEGTech."
             if payload.research_mode == "prospects"
             else "Company and competitor research cards are transient and are not saved to PEGTech. Verify information directly at each cited page."
+        ),
+    }
+
+
+@router.post("/businesses/discover", status_code=202)
+def discover_businesses(
+    payload: schemas.ProspectingBusinessDiscoveryIn,
+    db: Session = Depends(get_db),
+    staff: models.AdminUser = Depends(require_staff()),
+):
+    """Search any business category, then queue only exact-host approved source pages."""
+    if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
+        raise HTTPException(status_code=503, detail="Business web search is disabled pending the configured provider's terms and data-flow review.")
+    if not is_supported_search_provider(PROSPECTING_SEARCH_PROVIDER):
+        supported = ", ".join(SUPPORTED_SEARCH_PROVIDERS)
+        raise HTTPException(status_code=503, detail=f"Search provider '{PROSPECTING_SEARCH_PROVIDER}' is unsupported. Supported providers: {supported}.")
+    if not PROSPECTING_SEARCH_API_KEY.strip():
+        raise HTTPException(status_code=503, detail="The server-side web-search key is not configured. Store it as a secret; never send it from the browser or chat.")
+    if not PEGTECH_PROSPECTING_CRAWL_ENABLED:
+        raise HTTPException(status_code=503, detail="Business search is available, but permitted page inspection is disabled. Enable the bounded crawler only after the source catalog and crawl controls are ready.")
+
+    segment = _get_segment(db, payload.segment_id, require_active=True) if payload.segment_id else None
+    if payload.segment_id and not segment:
+        raise HTTPException(status_code=404, detail="The optional campaign segment was not found or is inactive.")
+    _enforce_user_rate_limit(
+        "business-discovery", staff.id,
+        PROSPECTING_MAX_WEB_SEARCHES_PER_STAFF_PER_HOUR,
+        window_seconds=3600,
+    )
+
+    queries = plan_business_queries(
+        business_type=payload.business_type,
+        location=payload.market,
+        need=payload.service_need,
+    )
+    try:
+        provider_results = search_company_web(queries, payload.country_code, payload.max_results)
+    except WebSearchError as exc:
+        logger.warning("business discovery search failed for staff_id=%s provider=%s", staff.id, PROSPECTING_SEARCH_PROVIDER)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    catalog_sources = [
+        source for source in db.query(models.ProspectingSource).filter_by(status="approved", use_permitted=True).all()
+        if _source_is_currently_approved(db, source)
+    ]
+    catalog_by_host = {source.hostname.casefold().rstrip("."): source for source in catalog_sources}
+    allowed_results: list[Any] = []
+    result_sources: dict[int, models.ProspectingSource] = {}
+    unapproved_source_count = 0
+    unsafe_url_count = 0
+    seen_pages: set[str] = set()
+    for index, result in enumerate(provider_results, start=1):
+        source = catalog_by_host.get(result.domain.casefold().rstrip("."))
+        if not source:
+            unapproved_source_count += 1
+            continue
+        try:
+            canonical_url = validate_explicit_page_url(result.url, source.hostname)
+        except CrawlPolicyError:
+            unsafe_url_count += 1
+            continue
+        if canonical_url in seen_pages:
+            continue
+        seen_pages.add(canonical_url)
+        allowed_results.append(result)
+        result_sources[len(allowed_results)] = source
+
+    try:
+        scores, eligible_indexes, results_scored_by_ai = score_business_results(
+            business_type=payload.business_type,
+            location=payload.market,
+            need=payload.service_need,
+            results=allowed_results,
+        )
+    except Exception:
+        logger.exception("business result relevance suggestion failed for staff_id=%s", staff.id)
+        scores = {}
+        eligible_indexes = {
+            index for index, result in enumerate(allowed_results, start=1)
+            if business_category_matches(f"{result.title} {result.snippet}", payload.business_type)
+            and business_exclusion_reason(f"{result.title} {result.snippet}") is None
+        }
+        results_scored_by_ai = False
+
+    pages_by_source: dict[int, list[tuple[str, int, Optional[int]]]] = {}
+    candidate_result_indexes: set[int] = set()
+    for result_index in sorted(eligible_indexes):
+        if result_index < 1 or result_index > len(allowed_results):
+            continue
+        result = allowed_results[result_index - 1]
+        source = result_sources[result_index]
+        candidate_result_indexes.add(result_index)
+        pages = pages_by_source.setdefault(source.id, [])
+        if len(pages) >= PROSPECTING_MAX_PAGES_PER_RUN:
+            continue
+        score = scores.get(result_index, {}).get("fit_score")
+        score = score if isinstance(score, int) and 0 <= score <= 100 else None
+        pages.append((result.url, result_index, score))
+
+    now = _now()
+    run_rows: list[models.ProspectingDiscoveryRun] = []
+    skipped_busy_sources = 0
+    skipped_source_cooldown = 0
+    if pages_by_source:
+        # Serialize concurrent discovery launches by this staff account and
+        # enforce the same rolling run cap as manually selected pages.
+        staff_lock = db.query(models.AdminUser.id).filter_by(id=staff.id).with_for_update().first()
+        if not staff_lock:
+            raise HTTPException(status_code=401, detail="The staff account is no longer active.")
+        rolling_cutoff = now - timedelta(hours=1)
+        recent_run_count = db.query(models.ProspectingDiscoveryRun.id).filter(
+            models.ProspectingDiscoveryRun.created_by_id == staff.id,
+            models.ProspectingDiscoveryRun.created_at >= rolling_cutoff,
+        ).count()
+        available_slots = max(0, MAX_SOURCE_RUNS_PER_STAFF_PER_HOUR - recent_run_count)
+        if available_slots <= 0:
+            oldest_run = db.query(func.min(models.ProspectingDiscoveryRun.created_at)).filter(
+                models.ProspectingDiscoveryRun.created_by_id == staff.id,
+                models.ProspectingDiscoveryRun.created_at >= rolling_cutoff,
+            ).scalar()
+            retry_after = max(1, int(((oldest_run + timedelta(hours=1)) - now).total_seconds())) if oldest_run else 3600
+            raise HTTPException(
+                status_code=429,
+                detail="This staff account has reached the internal prospecting run limit; wait before trying again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        sources_by_id = {source.id: source for source in catalog_sources}
+        for source_id, page_candidates in list(pages_by_source.items())[:min(3, available_slots)]:
+            source = sources_by_id.get(source_id)
+            if not source or not _source_is_currently_approved(db, source):
+                skipped_busy_sources += 1
+                continue
+            active_run = db.query(models.ProspectingDiscoveryRun.id).filter(
+                models.ProspectingDiscoveryRun.source_id == source.id,
+                models.ProspectingDiscoveryRun.status.in_(["queued", "running"]),
+            ).first()
+            if active_run or (source.crawl_lock_until and source.crawl_lock_until > now):
+                skipped_busy_sources += 1
+                continue
+            if source.last_request_at:
+                required_interval = max(PROSPECTING_MIN_REQUEST_INTERVAL_SECONDS, source.robots_crawl_delay_seconds or 0)
+                elapsed = (now - source.last_request_at).total_seconds()
+                if elapsed < required_interval:
+                    skipped_source_cooldown += 1
+                    continue
+            selected_pages = page_candidates[:PROSPECTING_MAX_PAGES_PER_RUN]
+            page_urls = [allowed_results[result_index - 1].url for _url, result_index, _score in selected_pages]
+            page_score_map = {
+                allowed_results[result_index - 1].url: {
+                    "fit_score": score,
+                    "fit_reason": _source_text(scores.get(result_index, {}).get("fit_reason"), 360),
+                }
+                for _url, result_index, score in selected_pages
+            }
+            claimed = (
+                db.query(models.ProspectingSource)
+                .filter(
+                    models.ProspectingSource.id == source.id,
+                    models.ProspectingSource.status == "approved",
+                    models.ProspectingSource.use_permitted.is_(True),
+                    or_(models.ProspectingSource.crawl_lock_until.is_(None), models.ProspectingSource.crawl_lock_until <= now),
+                )
+                .update(
+                    {models.ProspectingSource.crawl_lock_until: now + timedelta(seconds=SOURCE_LOCK_SECONDS)},
+                    synchronize_session=False,
+                )
+            )
+            if claimed != 1:
+                skipped_busy_sources += 1
+                continue
+            run = models.ProspectingDiscoveryRun(
+                source_id=source.id,
+                segment_id=segment.id if segment else None,
+                page_urls=page_urls,
+                pages_requested=len(page_urls),
+                search_context={
+                    "kind": "business_category_search",
+                    "business_type": payload.business_type,
+                    "market": payload.market,
+                    "country_code": payload.country_code,
+                    "service_need": payload.service_need,
+                    "provider": PROSPECTING_SEARCH_PROVIDER,
+                    "pages": page_score_map,
+                },
+                created_by_id=staff.id,
+                status="queued",
+            )
+            db.add(run)
+            run_rows.append(run)
+        if run_rows:
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise HTTPException(status_code=409, detail="The source catalog changed while queuing this search. Refresh and try again.")
+        else:
+            db.rollback()
+
+    queued_urls = {url for run in run_rows for url in (run.page_urls or [])}
+    result_items: list[dict[str, Any]] = []
+    for index, result in enumerate(allowed_results, start=1):
+        source = result_sources[index]
+        item = result.as_dict()
+        item.update({
+            "result_index": index,
+            "source_type": source.source_type,
+            "source_label": source.label,
+            "fit_score": scores.get(index, {}).get("fit_score"),
+            "fit_reason": _source_text(scores.get(index, {}).get("fit_reason"), 360),
+            "suggested_for_inspection": index in candidate_result_indexes,
+            "queued_for_inspection": result.url in queued_urls,
+        })
+        result_items.append(item)
+
+    for run in run_rows:
+        db.refresh(run)
+    return {
+        "business_type": payload.business_type,
+        "market": payload.market,
+        "country_code": payload.country_code,
+        "service_need": payload.service_need,
+        "segment_id": segment.id if segment else None,
+        "provider": PROSPECTING_SEARCH_PROVIDER,
+        "queries": queries,
+        "results_scored_by_ai": results_scored_by_ai,
+        "results": result_items,
+        "approved_catalog_result_count": len(allowed_results),
+        "unapproved_source_result_count": unapproved_source_count,
+        "unsafe_or_blocked_url_count": unsafe_url_count,
+        "candidate_page_count": len(candidate_result_indexes),
+        "queued_page_count": len(queued_urls),
+        "skipped_busy_source_count": skipped_busy_sources,
+        "skipped_source_cooldown_count": skipped_source_cooldown,
+        "runs": [_run_out(run, next((source.label for source in catalog_sources if source.id == run.source_id), None)) for run in run_rows],
+        "notice": (
+            "Only citations from the owner-approved exact-host catalog were inspected. Extracted businesses and explicitly published business/work contacts are staged as pending evidence review and marked ready for manual follow-up; staff must verify the cited evidence before contacting anyone. No message is sent or scheduled. Search ranking and AI scores are suggestions, not verification."
         ),
     }
 
@@ -1681,7 +2356,7 @@ def create_prospecting_activity(
     db: Session = Depends(get_db),
     staff: models.AdminUser = Depends(require_staff()),
 ):
-    _check_activity_target(db, payload.entity_type, payload.entity_id, payload.activity_type)
+    _check_activity_target(db, payload.entity_type, payload.entity_id, payload.activity_type, payload.channel)
     status_by_type = {"task": "open", "draft": "draft", "contact_attempt": "logged", "note": "logged"}
     now = _now()
     activity = models.ProspectingActivity(
@@ -1709,6 +2384,7 @@ def create_prospecting_activity(
             _add_suppression_if_missing(
                 db,
                 email=person.email,
+                phone=person.phone,
                 reason="person opted out",
                 evidence=evidence,
                 actor_id=staff.id,
@@ -1722,7 +2398,9 @@ def create_prospecting_activity(
             company.updated_at = now
             _add_suppression_if_missing(
                 db,
+                email=company.business_email,
                 company_domain=company.company_domain,
+                phone=company.business_phone,
                 reason="company opted out",
                 evidence=evidence,
                 actor_id=staff.id,
@@ -1733,6 +2411,7 @@ def create_prospecting_activity(
                 _add_suppression_if_missing(
                     db,
                     email=person.email,
+                    phone=person.phone,
                     reason="company opted out",
                     evidence=evidence,
                     actor_id=staff.id,
@@ -1772,14 +2451,16 @@ def update_prospecting_activity(
     if not updates:
         raise HTTPException(status_code=422, detail="Provide at least one task or draft field to update.")
     suppressed = _check_activity_target(db, activity.entity_type, activity.entity_id)
-    if suppressed:
-        allowed_after_opt_out = (
-            activity.activity_type == "task" and updates.get("status") == "cancelled"
-        ) or (
-            activity.activity_type == "draft" and updates.get("status") == "archived"
-        )
-        if not allowed_after_opt_out:
-            raise HTTPException(status_code=409, detail="This record is opted out or suppressed; only cancel the task or archive the draft.")
+    allowed_after_opt_out = (
+        activity.activity_type == "task" and updates.get("status") == "cancelled"
+    ) or (
+        activity.activity_type == "draft" and updates.get("status") == "archived"
+    )
+    if suppressed and not allowed_after_opt_out:
+        raise HTTPException(status_code=409, detail="This record is opted out or suppressed; only cancel the task or archive the draft.")
+    next_channel = updates.get("channel", activity.channel)
+    if next_channel == "phone" and not allowed_after_opt_out:
+        _check_activity_target(db, activity.entity_type, activity.entity_id, activity.activity_type, "phone")
     if activity.activity_type == "draft":
         next_subject = updates.get("subject", activity.subject)
         next_body = updates.get("body_text", activity.body_text)
@@ -1858,6 +2539,128 @@ def prospecting_status(
     }
 
 
+@router.get("/source-policies")
+def list_source_policies(
+    db: Session = Depends(get_db),
+    _staff: models.AdminUser = Depends(require_staff()),
+):
+    rows = db.query(models.ProspectingSourcePolicy).all()
+    by_type = {row.source_type: row for row in rows}
+    histories: dict[int, list[models.ProspectingSourcePolicyReview]] = {}
+    if rows:
+        reviews = (
+            db.query(models.ProspectingSourcePolicyReview)
+            .filter(models.ProspectingSourcePolicyReview.policy_id.in_([row.id for row in rows]))
+            .order_by(models.ProspectingSourcePolicyReview.reviewed_at.desc(), models.ProspectingSourcePolicyReview.id.desc())
+            .all()
+        )
+        for review in reviews:
+            histories.setdefault(review.policy_id, []).append(review)
+    return [
+        {
+            **_source_policy_out(by_type.get(source_type), source_type, histories.get(by_type[source_type].id, []) if source_type in by_type else []),
+            "label": label,
+        }
+        for source_type, label in SOURCE_TYPES.items()
+    ]
+
+
+@router.post("/source-policies/{source_type}/approve")
+def approve_source_policy(
+    source_type: str,
+    payload: schemas.ProspectingSourcePolicyApprovalIn,
+    db: Session = Depends(get_db),
+    owner: models.AdminUser = Depends(require_admin),
+):
+    if source_type not in SOURCE_TYPES:
+        raise HTTPException(status_code=404, detail="Unknown prospecting source class.")
+    policy = db.query(models.ProspectingSourcePolicy).filter_by(source_type=source_type).first()
+    if policy and policy.status == "approved":
+        raise HTTPException(status_code=409, detail="Pause this source-class policy before recording a fresh owner/DPO review.")
+    now = _now()
+    if not policy:
+        policy = models.ProspectingSourcePolicy(source_type=source_type, status="pending", use_permitted=False)
+        db.add(policy)
+        db.flush()
+    policy.status = "approved"
+    policy.use_permitted = True
+    policy.terms_url = payload.terms_url
+    policy.privacy_policy_url = payload.privacy_policy_url
+    policy.permission_basis_evidence = payload.permission_basis_evidence
+    policy.terms_review_evidence = payload.terms_review_evidence
+    policy.policy_review_evidence = payload.policy_review_evidence
+    policy.approval_note = payload.approval_note
+    policy.decision_note = payload.approval_note
+    policy.approved_by_id = owner.id
+    policy.approved_at = now
+    policy.last_decided_by_id = owner.id
+    policy.last_decided_at = now
+    policy.updated_at = now
+    review = models.ProspectingSourcePolicyReview(
+        policy_id=policy.id,
+        decision="approved",
+        decision_note=payload.approval_note,
+        permission_basis_evidence=payload.permission_basis_evidence,
+        terms_review_evidence=payload.terms_review_evidence,
+        policy_review_evidence=payload.policy_review_evidence,
+        reviewed_by_id=owner.id,
+        reviewed_at=now,
+    )
+    db.add(review)
+    db.commit()
+    db.refresh(policy)
+    db.refresh(review)
+    return {**_source_policy_out(policy, source_type, [review]), "label": SOURCE_TYPES[source_type]}
+
+
+@router.post("/source-policies/{source_type}/pause")
+def pause_source_policy(
+    source_type: str,
+    payload: schemas.ProspectingSourceDecisionIn,
+    db: Session = Depends(get_db),
+    owner: models.AdminUser = Depends(require_admin),
+):
+    if source_type not in SOURCE_TYPES:
+        raise HTTPException(status_code=404, detail="Unknown prospecting source class.")
+    policy = db.query(models.ProspectingSourcePolicy).filter_by(source_type=source_type).first()
+    if not policy or policy.status != "approved":
+        raise HTTPException(status_code=409, detail="Only an approved source-class policy can be paused.")
+    now = _now()
+    policy.status = "paused"
+    policy.use_permitted = False
+    policy.decision_note = payload.note
+    policy.last_decided_by_id = owner.id
+    policy.last_decided_at = now
+    policy.updated_at = now
+    review = models.ProspectingSourcePolicyReview(
+        policy_id=policy.id,
+        decision="paused",
+        decision_note=payload.note,
+        reviewed_by_id=owner.id,
+        reviewed_at=now,
+    )
+    db.add(review)
+    linked_sources = db.query(models.ProspectingSource).filter_by(source_type=source_type, status="approved").all()
+    for linked_source in linked_sources:
+        linked_source.status = "paused"
+        linked_source.use_permitted = False
+        linked_source.decision_note = f"Source-class policy paused: {payload.note}"[:2000]
+        linked_source.last_decided_by_id = owner.id
+        linked_source.last_decided_at = now
+        linked_source.updated_at = now
+        db.add(models.ProspectingSourceReview(
+            source_id=linked_source.id,
+            decision="policy_paused",
+            decision_note=payload.note,
+            reviewed_by_id=owner.id,
+            reviewed_at=now,
+        ))
+    db.commit()
+    db.refresh(policy)
+    db.refresh(review)
+    return {**_source_policy_out(policy, source_type, [review]), "label": SOURCE_TYPES[source_type]}
+
+
 @router.get("/sources")
 def list_sources(
     db: Session = Depends(get_db),
@@ -1887,10 +2690,13 @@ def create_source(
 ):
     parsed = urlsplit(payload.origin_url)
     hostname = (parsed.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
+    class_policy = db.query(models.ProspectingSourcePolicy).filter_by(source_type=payload.source_type).first()
     source = models.ProspectingSource(
         label=payload.label,
         origin_url=payload.origin_url,
         hostname=hostname,
+        source_type=payload.source_type,
+        catalog_policy_id=class_policy.id if class_policy and class_policy.status == "approved" and class_policy.use_permitted else None,
         terms_url=payload.terms_url,
         privacy_policy_url=payload.privacy_policy_url,
         status="pending",
@@ -1919,6 +2725,12 @@ def approve_source(
         raise HTTPException(status_code=409, detail="Rejected source records are immutable; submit a new source proposal if the permission evidence changes.")
     if source.status == "approved":
         raise HTTPException(status_code=409, detail="Pause the source before submitting a new approval review.")
+    class_policy = db.query(models.ProspectingSourcePolicy).filter_by(source_type=source.source_type).first()
+    if not class_policy or class_policy.status != "approved" or not class_policy.use_permitted or not class_policy.approved_by_id or not class_policy.approved_at:
+        raise HTTPException(status_code=409, detail="The owner/DPO must approve the source class and its terms/privacy review before approving this exact host.")
+    if not class_policy.permission_basis_evidence or not class_policy.terms_review_evidence or not class_policy.policy_review_evidence:
+        raise HTTPException(status_code=409, detail="The source-class catalog review is incomplete.")
+    source.catalog_policy_id = class_policy.id
     source.permission_basis_evidence = payload.permission_basis_evidence
     source.terms_review_evidence = payload.terms_review_evidence
     source.policy_review_evidence = payload.policy_review_evidence
@@ -2048,7 +2860,7 @@ def discover_selected_pages(
     if not PEGTECH_PROSPECTING_CRAWL_ENABLED:
         raise HTTPException(status_code=503, detail="Public-page fetching is disabled. Enable PEGTECH_PROSPECTING_CRAWL_ENABLED only after the selected source and review gates are ready.")
     source = _get_source(db, source_id)
-    _ensure_source_approved(source)
+    _ensure_source_approved(db, source)
     segment = _get_segment(db, payload.segment_id)
     if len(payload.page_urls) > PROSPECTING_MAX_PAGES_PER_RUN:
         raise HTTPException(status_code=422, detail=f"At most {PROSPECTING_MAX_PAGES_PER_RUN} explicitly selected pages can be fetched per run.")
@@ -2084,7 +2896,7 @@ def discover_selected_pages(
         )
 
     db.refresh(source)
-    _ensure_source_approved(source)
+    _ensure_source_approved(db, source)
     if source.crawl_lock_until and source.crawl_lock_until > now:
         retry_after = max(1, int((source.crawl_lock_until - now).total_seconds()))
         raise HTTPException(status_code=429, detail="A fetch run is already in progress for this source.", headers={"Retry-After": str(retry_after)})
@@ -2144,13 +2956,14 @@ def _process_claimed_discovery_run(
     seen: dict[str, models.Prospect] = {}
     page_errors = 0
     pages_fetched = 0
+    companies_staged = 0
     contacts_staged = 0
     suppressed_skipped = 0
     denied_by_robots = 0
     try:
         db.refresh(source)
         db.refresh(run)
-        if not PEGTECH_PROSPECTING_CRAWL_ENABLED or source.status != "approved" or not source.use_permitted:
+        if not PEGTECH_PROSPECTING_CRAWL_ENABLED or not _source_is_currently_approved(db, source):
             run.status = "blocked"
             run.error = "The crawl gate or owner-approved source permission was withdrawn before this run started."
             run.finished_at = _now()
@@ -2202,7 +3015,7 @@ def _process_claimed_discovery_run(
         db.commit()
         for page_url in page_urls:
             db.refresh(source)
-            if source.status != "approved" or not source.use_permitted:
+            if not _source_is_currently_approved(db, source):
                 page_errors += 1
                 page = models.ProspectingSourcePage(
                     run_id=run.id,
@@ -2261,7 +3074,19 @@ def _process_claimed_discovery_run(
                     db.add(page)
                     db.commit()
                     continue
-                parsed = parse_html_page(response.body, response.headers.get("content-type", "text/html"))
+                parsed = parse_html_page(
+                    response.body,
+                    response.headers.get("content-type", "text/html"),
+                    page_url=page_url,
+                    source_type=source.source_type,
+                )
+                context = run.search_context if isinstance(run.search_context, dict) else {}
+                matched_businesses = [
+                    business for business in parsed.businesses
+                    if _business_matches_run(
+                        business, run_context=context, page_url=page_url, source_type=source.source_type,
+                    )
+                ]
                 page = models.ProspectingSourcePage(
                     run_id=run.id,
                     source_id=source.id,
@@ -2270,11 +3095,42 @@ def _process_claimed_discovery_run(
                     content_type=response.headers.get("content-type"),
                     title=parsed.title,
                     content_sha256=parsed.content_sha256,
+                    business_count=len(matched_businesses),
                     contact_count=len(parsed.contacts),
                 )
                 db.add(page)
+                page_contexts = context.get("pages") if isinstance(context.get("pages"), dict) else {}
+                fit_context = page_contexts.get(page_url, {}) if isinstance(page_contexts, dict) else {}
+                business_companies: list[models.ProspectCompany] = []
+                company_by_domain: dict[str, models.ProspectCompany] = {}
+                company_by_name: dict[str, models.ProspectCompany] = {}
+                for business in matched_businesses:
+                    company, added, suppressed = _upsert_auto_business(
+                        db, run, page_url, business, source.source_type,
+                        fit_context if isinstance(fit_context, dict) else {},
+                    )
+                    companies_staged += int(added)
+                    suppressed_skipped += int(suppressed)
+                    if company:
+                        business_companies.append(company)
+                        domain = _normalized_domain(business.company_domain)
+                        if domain:
+                            company_by_domain[domain] = company
+                        company_by_name[" ".join(business.company_name.casefold().split())] = company
                 for contact in parsed.contacts:
-                    added, suppressed = _apply_contact(db, run, page_url, parsed.title, contact, seen)
+                    contact_company = None
+                    contact_domain = _normalized_domain(contact.company_domain)
+                    if contact_domain:
+                        contact_company = company_by_domain.get(contact_domain) or _find_company(db, contact.company_name, contact_domain)
+                    if not contact_company and contact.company_name:
+                        contact_company = company_by_name.get(" ".join(contact.company_name.casefold().split())) or _find_company(db, contact.company_name, contact_domain)
+                    if not contact_company and len(business_companies) == 1:
+                        contact_company = business_companies[0]
+                    if context.get("kind") == "business_category_search" and contact_company is None:
+                        continue
+                    added, suppressed = _apply_contact(
+                        db, run, page_url, source.source_type, contact, seen, company=contact_company,
+                    )
                     contacts_staged += int(added)
                     suppressed_skipped += int(suppressed)
                 db.commit()
@@ -2312,6 +3168,7 @@ def _process_claimed_discovery_run(
                 db.commit()
 
         run.pages_fetched = pages_fetched
+        run.companies_staged = companies_staged
         run.prospects_staged = contacts_staged
         run.suppressed_skipped = suppressed_skipped
         if denied_by_robots == len(page_urls) and not pages_fetched:
@@ -2425,9 +3282,9 @@ def process_next_discovery_run() -> bool:
                 source.updated_at = _now()
             db.commit()
             return True
-        if not source or source.status != "approved" or not source.use_permitted:
+        if not source or not _source_is_currently_approved(db, source):
             run.status = "blocked"
-            run.error = "The source is no longer owner-approved; no page content was fetched."
+            run.error = "The source or source-class catalog permission is no longer approved; no page content was fetched."
             run.finished_at = _now()
             run.worker_lease_until = None
             if source:
@@ -2517,6 +3374,8 @@ def review_prospect(
         prospect.source_urls = _validate_approved_source_urls(db, prospect.source_urls or [])
     if prospect.email and prospect.email_source_url and prospect.email_source_url not in set(prospect.source_urls or []) and "email_source_url" not in updates:
         raise HTTPException(status_code=422, detail="Keep the email's published source link in the person's recorded source links.")
+    if prospect.phone and prospect.phone_source_url and prospect.phone_source_url not in set(prospect.source_urls or []) and "phone_source_url" not in updates:
+        raise HTTPException(status_code=422, detail="Keep the work phone's published source link in the person's recorded source links.")
     if "source_evidence" in updates:
         prospect.source_evidence = updates["source_evidence"]
 
@@ -2579,10 +3438,51 @@ def review_prospect(
         email_source = _validate_approved_source_urls(db, [updates["email_source_url"]])[0]
         if email_source not in set(prospect.source_urls or []):
             raise HTTPException(status_code=422, detail="The email-source link must also appear in the person's recorded source links.")
+        if updates.get("email_publication_confirmed") is not True:
+            raise HTTPException(status_code=422, detail="Confirm that the newly cited source explicitly publishes this email.")
         prospect.email_source_url = email_source
+
+    current_phone = prospect.phone
+    current_phone_source_url = prospect.phone_source_url
+    if "phone" in updates:
+        phone = _normalized_phone(updates["phone"])
+        if updates["phone"] and not phone:
+            raise HTTPException(status_code=422, detail="The work phone number is invalid.")
+        if (prospect.opted_out or updates.get("opted_out") is True) and phone and phone != _normalized_phone(current_phone):
+            raise HTTPException(status_code=409, detail="An opted-out person cannot be assigned a new work phone in this workflow.")
+        phone_source = updates.get("phone_source_url", prospect.phone_source_url)
+        if phone:
+            if phone != _normalized_phone(current_phone) or "phone_source_url" in updates:
+                if updates.get("phone_publication_confirmed") is not True:
+                    raise HTTPException(status_code=422, detail="Confirm that the cited source explicitly publishes this work phone; do not infer or enrich it.")
+                if not phone_source:
+                    raise HTTPException(status_code=422, detail="A new or changed work phone requires its exact cited source page.")
+                phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+                if phone_source not in set(prospect.source_urls or []):
+                    raise HTTPException(status_code=422, detail="The phone-source link must also appear in the person's recorded source links.")
+            if _is_suppressed(db, None, effective_company_domain, phone):
+                raise HTTPException(status_code=409, detail="This work phone or company domain is on PEGTech's local suppression ledger.")
+            prospect.phone = str(updates["phone"]).strip()
+            prospect.phone_source_url = phone_source
+        else:
+            if updates.get("phone_source_url"):
+                raise HTTPException(status_code=422, detail="A phone-source link is allowed only when a work phone is recorded.")
+            prospect.phone = None
+            prospect.phone_source_url = None
+    elif "phone_source_url" in updates:
+        if not prospect.phone:
+            raise HTTPException(status_code=422, detail="A phone-source link is only allowed when a work phone is recorded.")
+        if updates.get("phone_publication_confirmed") is not True:
+            raise HTTPException(status_code=422, detail="Confirm that the newly cited source explicitly publishes this work phone.")
+        phone_source = _validate_approved_source_urls(db, [updates["phone_source_url"]])[0]
+        if phone_source not in set(prospect.source_urls or []):
+            raise HTTPException(status_code=422, detail="The phone-source link must also appear in the person's recorded source links.")
+        prospect.phone_source_url = phone_source
 
     email_changed = prospect.email != current_email
     email_source_changed = prospect.email_source_url != current_email_source_url
+    phone_changed = _normalized_phone(prospect.phone) != _normalized_phone(current_phone)
+    phone_source_changed = prospect.phone_source_url != current_phone_source_url
     company_link_changed = prospect.company_id != previous_company_id
     company_domain_changed = effective_company_domain != previous_company_domain
     approval_or_fit = updates.get("review_status") == "approved" or updates.get("fit_status") == "fit"
@@ -2591,10 +3491,12 @@ def review_prospect(
     if (
         (email_changed and bool(prospect.email))
         or (email_source_changed and bool(prospect.email))
+        or (phone_changed and bool(prospect.phone))
+        or (phone_source_changed and bool(prospect.phone))
         or (company_link_changed and linked_company is not None)
         or (company_domain_changed and bool(effective_company_domain))
         or approval_or_fit
-    ) and _is_suppressed(db, prospect.email, effective_company_domain):
+    ) and _is_suppressed(db, prospect.email, effective_company_domain, prospect.phone):
         raise HTTPException(status_code=409, detail="This email or company domain is on PEGTech's local suppression ledger.")
 
     if "review_status" in updates:
@@ -2605,6 +3507,8 @@ def review_prospect(
             raise HTTPException(status_code=409, detail="This candidate has no recorded public-source evidence and cannot be approved.")
         if new_status == "approved" and prospect.email and (not prospect.email_source_url or prospect.email_source_url not in set(prospect.source_urls or [])):
             raise HTTPException(status_code=409, detail="This person email has no matching source link explicitly publishing it and cannot be approved.")
+        if new_status == "approved" and prospect.phone and (not prospect.phone_source_url or prospect.phone_source_url not in set(prospect.source_urls or [])):
+            raise HTTPException(status_code=409, detail="This work phone has no matching source link explicitly publishing it and cannot be approved.")
         prospect.review_status = new_status
         if new_status == "pending":
             prospect.reviewed_by_id = None
@@ -2631,24 +3535,18 @@ def review_prospect(
         if prospect.opted_out and not bool(updates["opted_out"]):
             raise HTTPException(status_code=409, detail="Opt-out is permanent in this workflow; the local suppression record cannot be reversed here.")
         prospect.opted_out = bool(updates["opted_out"])
-        if prospect.opted_out and prospect.email:
-            email = _normalized_email(prospect.email)
-            suppression = db.query(models.ProspectSuppression).filter_by(email_normalized=email).first()
-            if not suppression:
-                note = (updates.get("review_note") or prospect.review_note or "Staff marked this contact as opted out.").strip()
-                db.add(models.ProspectSuppression(
-                    email_normalized=email,
-                    company_domain=None,
-                    reason="contact opted out",
-                    evidence=note[:2000],
-                    created_by_id=staff.id,
-                ))
+        if prospect.opted_out:
+            note = (updates.get("review_note") or prospect.review_note or "Staff marked this contact as opted out.").strip()
+            _add_suppression_if_missing(
+                db, email=prospect.email, phone=prospect.phone,
+                reason="contact opted out", evidence=note[:2000], actor_id=staff.id,
+            )
 
     prospect.updated_at = _now()
-    changed_fields = [field for field in updates if field != "email_publication_confirmed"]
+    changed_fields = [field for field in updates if field not in {"email_publication_confirmed", "phone_publication_confirmed"}]
     if not before_state["opted_out"] and prospect.opted_out:
         event_type = "suppressed"
-    elif {"source_urls", "source_evidence", "email_source_url", "company_id", "company_domain"} & set(updates):
+    elif {"source_urls", "source_evidence", "email_source_url", "phone_source_url", "phone", "company_id", "company_domain"} & set(updates):
         event_type = "source_updated"
     else:
         event_type = "review_updated"
@@ -2688,17 +3586,25 @@ def create_suppression(
 ):
     email = _normalized_email(str(payload.email) if payload.email else None)
     domain = _normalized_domain(payload.company_domain)
-    if bool(email) == bool(domain):
-        raise HTTPException(status_code=422, detail="Provide exactly one valid email address or company domain.")
-    existing = (
-        db.query(models.ProspectSuppression).filter_by(email_normalized=email).first()
-        if email else db.query(models.ProspectSuppression).filter_by(company_domain=domain).first()
-    )
+    phone = _normalized_phone(payload.phone)
+    if payload.phone and not phone:
+        raise HTTPException(status_code=422, detail="Enter a valid phone number to suppress.")
+    if sum(bool(value) for value in (email, domain, phone)) != 1:
+        raise HTTPException(status_code=422, detail="Provide exactly one valid email address, company domain, or phone number.")
+
+    if email:
+        existing = db.query(models.ProspectSuppression).filter_by(email_normalized=email).first()
+    elif domain:
+        existing = db.query(models.ProspectSuppression).filter_by(company_domain=domain).first()
+    else:
+        existing = db.query(models.ProspectSuppression).filter_by(phone_normalized=phone).first()
     if existing:
         return {**_suppression_out(existing), "already_present": True}
+
     row = models.ProspectSuppression(
         email_normalized=email,
         company_domain=domain,
+        phone_normalized=phone,
         reason=payload.reason,
         evidence=payload.evidence,
         created_by_id=staff.id,
@@ -2707,6 +3613,16 @@ def create_suppression(
     if email:
         for prospect in db.query(models.Prospect).filter(func.lower(models.Prospect.email) == email).all():
             _mark_person_suppressed(db, prospect, staff.id)
+        for company in db.query(models.ProspectCompany).filter(func.lower(models.ProspectCompany.business_email) == email).all():
+            before_state = _record_state(company)
+            company.business_email = None
+            company.business_email_source_url = None
+            company.updated_at = _now()
+            _add_record_event(
+                db, entity_type="company", entity_id=company.id, event_type="source_updated",
+                actor_id=staff.id, changed_fields=["business_email", "business_email_source_url"],
+                before_state=before_state, after_state=_record_state(company),
+            )
     elif domain:
         matching_companies = db.query(models.ProspectCompany).filter(
             func.lower(models.ProspectCompany.company_domain) == domain
@@ -2731,14 +3647,39 @@ def create_suppression(
         )).all()
         for prospect in matching_prospects:
             _mark_person_suppressed(db, prospect, staff.id)
+    else:
+        for prospect in db.query(models.Prospect).filter(models.Prospect.phone.isnot(None)).all():
+            if _normalized_phone(prospect.phone) == phone:
+                before_state = _record_state(prospect)
+                prospect.phone = None
+                prospect.phone_source_url = None
+                prospect.updated_at = _now()
+                _add_record_event(
+                    db, entity_type="person", entity_id=prospect.id, event_type="source_updated",
+                    actor_id=staff.id, changed_fields=["phone", "phone_source_url"],
+                    before_state=before_state, after_state=_record_state(prospect),
+                )
+        for company in db.query(models.ProspectCompany).filter(models.ProspectCompany.business_phone.isnot(None)).all():
+            if _normalized_phone(company.business_phone) == phone:
+                before_state = _record_state(company)
+                company.business_phone = None
+                company.business_phone_source_url = None
+                company.updated_at = _now()
+                _add_record_event(
+                    db, entity_type="company", entity_id=company.id, event_type="source_updated",
+                    actor_id=staff.id, changed_fields=["business_phone", "business_phone_source_url"],
+                    before_state=before_state, after_state=_record_state(company),
+                )
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        existing = (
-            db.query(models.ProspectSuppression).filter_by(email_normalized=email).first()
-            if email else db.query(models.ProspectSuppression).filter_by(company_domain=domain).first()
-        )
+        if email:
+            existing = db.query(models.ProspectSuppression).filter_by(email_normalized=email).first()
+        elif domain:
+            existing = db.query(models.ProspectSuppression).filter_by(company_domain=domain).first()
+        else:
+            existing = db.query(models.ProspectSuppression).filter_by(phone_normalized=phone).first()
         if existing:
             return {**_suppression_out(existing), "already_present": True}
         raise HTTPException(status_code=409, detail="The suppression could not be recorded due to a conflicting update.")

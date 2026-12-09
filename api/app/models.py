@@ -690,8 +690,47 @@ class MeetingInvite(Base):
 # ---------------------------------------------------------------------------
 # PEGTech-owned public-web prospecting (internal use only; no vendor API)
 # ---------------------------------------------------------------------------
+class ProspectingSourcePolicy(Base):
+    """Owner/DPO approval for a source class; directory providers remain individually catalogued."""
+    __tablename__ = "prospecting_source_policies"
+    __table_args__ = (UniqueConstraint("source_type", name="uq_prospecting_source_policies_type"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    source_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    use_permitted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    terms_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    privacy_policy_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    permission_basis_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    terms_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    policy_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    approval_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    decision_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    approved_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_decided_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    last_decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ProspectingSourcePolicyReview(Base):
+    """Append-only approval history for a source-class policy."""
+    __tablename__ = "prospecting_source_policy_reviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    policy_id: Mapped[int] = mapped_column(ForeignKey("prospecting_source_policies.id", ondelete="CASCADE"), nullable=False, index=True)
+    decision: Mapped[str] = mapped_column(String(20), nullable=False)
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False)
+    permission_basis_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    terms_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    policy_review_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
 class ProspectingSource(Base):
-    """A public website reviewed and explicitly approved for PEGTech research."""
+    """A public source from the owner-reviewed source catalog."""
     __tablename__ = "prospecting_sources"
     __table_args__ = (UniqueConstraint("hostname", name="uq_prospecting_sources_hostname"),)
 
@@ -699,6 +738,8 @@ class ProspectingSource(Base):
     label: Mapped[str] = mapped_column(String(160), nullable=False)
     origin_url: Mapped[str] = mapped_column(String(500), nullable=False)
     hostname: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    source_type: Mapped[str] = mapped_column(String(40), default="public_business_directory", nullable=False, index=True)
+    catalog_policy_id: Mapped[Optional[int]] = mapped_column(ForeignKey("prospecting_source_policies.id", ondelete="SET NULL"), nullable=True, index=True)
     terms_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     privacy_policy_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     permission_basis_evidence: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -779,8 +820,10 @@ class ProspectingDiscoveryRun(Base):
     page_urls: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     pages_requested: Mapped[int] = mapped_column(Integer, nullable=False)
     pages_fetched: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    companies_staged: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     prospects_staged: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     suppressed_skipped: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    search_context: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False, index=True)
     robots_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -803,6 +846,7 @@ class ProspectingSourcePage(Base):
     content_type: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     content_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    business_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     contact_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     fetch_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
@@ -826,6 +870,12 @@ class ProspectCompany(Base):
     website_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     industry: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    business_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    business_email_source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    business_phone: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    business_phone_source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    source_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    auto_staged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     city: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
     region: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
@@ -865,6 +915,10 @@ class Prospect(Base):
     job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     email_source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    phone: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    phone_source_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    source_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    auto_staged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     profile_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
@@ -943,17 +997,20 @@ class ProspectSuppression(Base):
     __tablename__ = "prospect_suppressions"
     __table_args__ = (
         CheckConstraint(
-            "(email_normalized IS NOT NULL AND company_domain IS NULL) OR "
-            "(email_normalized IS NULL AND company_domain IS NOT NULL)",
+            "(email_normalized IS NOT NULL AND company_domain IS NULL AND phone_normalized IS NULL) OR "
+            "(email_normalized IS NULL AND company_domain IS NOT NULL AND phone_normalized IS NULL) OR "
+            "(email_normalized IS NULL AND company_domain IS NULL AND phone_normalized IS NOT NULL)",
             name="ck_prospect_suppressions_exactly_one_identifier",
         ),
         UniqueConstraint("email_normalized", name="uq_prospect_suppressions_email"),
         UniqueConstraint("company_domain", name="uq_prospect_suppressions_domain"),
+        UniqueConstraint("phone_normalized", name="uq_prospect_suppressions_phone"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     email_normalized: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     company_domain: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    phone_normalized: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
     reason: Mapped[str] = mapped_column(String(120), nullable=False)
     evidence: Mapped[str] = mapped_column(Text, nullable=False)
     created_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"), nullable=True)

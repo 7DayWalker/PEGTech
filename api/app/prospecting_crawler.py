@@ -66,16 +66,35 @@ class FetchResponse:
 
 @dataclass(frozen=True)
 class PageContact:
-    email: str
+    """A named staff contact with an explicitly published business/work detail."""
+    email: Optional[str] = None
+    phone: Optional[str] = None
     full_name: Optional[str] = None
     job_title: Optional[str] = None
     company_name: Optional[str] = None
+    company_domain: Optional[str] = None
     profile_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ParsedBusiness:
+    """Business facts explicitly present in schema.org page markup."""
+    company_name: str
+    website_url: Optional[str] = None
+    company_domain: Optional[str] = None
+    description: Optional[str] = None
+    industry: Optional[str] = None
+    city: Optional[str] = None
+    region: Optional[str] = None
+    country_code: Optional[str] = None
+    business_email: Optional[str] = None
+    business_phone: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class ParsedPage:
     title: Optional[str]
+    businesses: list[ParsedBusiness]
     contacts: list[PageContact]
     content_sha256: str
 
@@ -221,7 +240,9 @@ class _PageParser(HTMLParser):
         self.title_parts: list[str] = []
         self.text_parts: list[str] = []
         self.description: Optional[str] = None
+        self.site_name: Optional[str] = None
         self.mailto_values: list[str] = []
+        self.tel_values: list[str] = []
         self.jsonld_parts: list[str] = []
         self._active_jsonld: Optional[list[str]] = None
         self._ignore_depth = 0
@@ -232,14 +253,25 @@ class _PageParser(HTMLParser):
         values = {key.lower(): (value or "") for key, value in attrs}
         if tag == "title":
             self._in_title = True
-        if tag == "meta" and values.get("name", "").lower() in {"description", "og:description"}:
-            self.description = self.description or values.get("content", "").strip() or None
-        if tag == "meta" and values.get("property", "").lower() == "og:description":
-            self.description = self.description or values.get("content", "").strip() or None
-        if tag == "a" and values.get("href", "").lower().startswith("mailto:"):
-            mailto = values["href"][7:].split("?", 1)[0].strip()
-            if mailto:
-                self.mailto_values.append(unquote(mailto))
+        if tag == "meta":
+            meta_name = values.get("name", "").lower()
+            prop = values.get("property", "").lower()
+            content = values.get("content", "").strip()
+            if meta_name in {"description", "og:description"} or prop == "og:description":
+                self.description = self.description or content or None
+            if prop == "og:site_name":
+                self.site_name = self.site_name or content or None
+        if tag == "a":
+            href = values.get("href", "").strip()
+            lowered = href.lower()
+            if lowered.startswith("mailto:"):
+                mailto = href[7:].split("?", 1)[0].strip()
+                if mailto:
+                    self.mailto_values.append(unquote(mailto))
+            elif lowered.startswith("tel:"):
+                telephone = href[4:].split("?", 1)[0].strip()
+                if telephone:
+                    self.tel_values.append(unquote(telephone))
         if tag == "script" and "ld+json" in values.get("type", "").lower():
             self._active_jsonld = []
         if self._ignore_depth:
@@ -294,9 +326,128 @@ def _walk_jsonld(value: Any):
             yield from _walk_jsonld(child)
 
 
-def _jsonld_people(raw_blocks: list[str]) -> tuple[dict[str, dict[str, Optional[str]]], Optional[str]]:
-    people: dict[str, dict[str, Optional[str]]] = {}
-    organization_name: Optional[str] = None
+_GENERIC_MAILBOX_NAMES = {
+    "info", "hello", "contact", "office", "sales", "support", "admin", "enquiries",
+    "inquiries", "booking", "bookings", "appointments", "team", "service", "customerservice",
+}
+_WORK_CONTACT_TYPES = {"work", "business", "office", "sales", "customer service", "appointments", "bookings", "general enquiries"}
+_PERSONAL_MAIL_HOSTS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "outlook.com", "hotmail.com",
+    "live.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
+}
+_BUSINESS_SCHEMA_TYPES = {
+    "organization", "localbusiness", "store", "corporation", "professionalservice", "foodestablishment",
+    "restaurant", "dentist", "medicalclinic", "barbershop", "beautysalon", "homeandconstructionbusiness",
+}
+
+
+def _type_names(item: dict[str, Any]) -> set[str]:
+    return {str(value).lower().rsplit("/", 1)[-1].replace("_", "") for value in _as_list(item.get("@type", []))}
+
+
+def _is_business_schema(item: dict[str, Any]) -> bool:
+    types = _type_names(item)
+    return any(
+        type_name in _BUSINESS_SCHEMA_TYPES
+        or type_name.endswith("organization")
+        or type_name.endswith("business")
+        for type_name in types
+    )
+
+
+def _normal_phone(value: Any) -> Optional[str]:
+    if not isinstance(value, (str, int)):
+        return None
+    raw = str(value).strip()
+    raw = re.sub(r"(?i)\s*(?:ext\.?|extension|x)\s*\d+.*$", "", raw)
+    cleaned = re.sub(r"[^0-9+()./ -]", "", raw).strip()
+    digits = re.sub(r"\D", "", cleaned)
+    if not 7 <= len(digits) <= 15:
+        return None
+    return cleaned[:40] or None
+
+
+def _safe_https_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or len(value) > 1000:
+        return None
+    try:
+        parts = urlsplit(value.strip())
+        hostname = (parts.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
+        port = parts.port
+    except (UnicodeError, ValueError):
+        return None
+    if parts.scheme.lower() != "https" or not hostname or parts.username or parts.password or port not in (None, 443):
+        return None
+    if any(char in value for char in ("\r", "\n")):
+        return None
+    return value.strip().split("#", 1)[0]
+
+
+def _domain(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        parts = urlsplit(value if "://" in value else f"https://{value}")
+        return (parts.hostname or "").encode("idna").decode("ascii").lower().removeprefix("www.").rstrip(".") or None
+    except (UnicodeError, ValueError):
+        return None
+
+
+def _plain_text(value: Any, limit: int = 1000) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    return cleaned[:limit] or None
+
+
+def _address_parts(value: Any) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if not isinstance(value, dict):
+        return None, None, None
+    country = value.get("addressCountry")
+    if isinstance(country, dict):
+        country = country.get("name") or country.get("identifier")
+    city = _plain_text(value.get("addressLocality"), 120)
+    region = _plain_text(value.get("addressRegion"), 120)
+    country_code: Optional[str] = None
+    if isinstance(country, str):
+        candidate = country.strip().upper()
+        country_code = candidate if re.fullmatch(r"[A-Z]{2}", candidate) else None
+    return city, region, country_code
+
+
+def _generic_mailbox(email: Optional[str]) -> bool:
+    if not email or "@" not in email:
+        return False
+    local = email.split("@", 1)[0].casefold().split("+", 1)[0]
+    return re.sub(r"[^a-z0-9]", "", local) in _GENERIC_MAILBOX_NAMES
+
+
+def _work_contact_email(email: Optional[str], company_domain: Optional[str], *, works_for: bool) -> bool:
+    if not email or _generic_mailbox(email):
+        return False
+    email_domain = email.rsplit("@", 1)[-1].casefold()
+    if company_domain and email_domain == company_domain.casefold():
+        return True
+    return works_for and email_domain not in _PERSONAL_MAIL_HOSTS
+
+
+def _looks_like_person_name(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    normalized = " ".join(value.split())
+    if len(normalized) < 3 or len(normalized) > 200:
+        return False
+    if re.search(r"(?i)\b(customer service|sales team|office|contact|support|appointments|general enquiries)\b", normalized):
+        return False
+    return len(re.findall(r"[A-Za-z][A-Za-z'’.-]*", normalized)) >= 2
+
+
+def _jsonld_businesses_and_people(
+    raw_blocks: list[str], *, page_url: Optional[str], source_type: str,
+) -> tuple[list[ParsedBusiness], list[PageContact], Optional[str]]:
+    entities: list[dict[str, Any]] = []
     for raw in raw_blocks[:20]:
         if len(raw) > 200_000:
             continue
@@ -304,38 +455,181 @@ def _jsonld_people(raw_blocks: list[str]) -> tuple[dict[str, dict[str, Optional[
             decoded = json.loads(raw)
         except (json.JSONDecodeError, RecursionError):
             continue
-        for item in _walk_jsonld(decoded):
-            types = {str(value).lower().rsplit("/", 1)[-1] for value in _as_list(item.get("@type", []))}
-            if "organization" in types and not organization_name:
-                raw_name = item.get("name")
-                if isinstance(raw_name, str):
-                    organization_name = raw_name.strip()[:255] or None
-            if "person" not in types:
+        entities.extend(item for item in _walk_jsonld(decoded) if isinstance(item, dict))
+
+    # A nested worksFor Organization is only a relationship label, not enough
+    # evidence to create a company record by itself. A separately declared
+    # business entity (for example, another @graph node) can still be staged.
+    works_for_object_ids: set[int] = set()
+    works_for_refs: set[str] = set()
+    for entity in entities:
+        if "person" not in _type_names(entity):
+            continue
+        for works_for in _as_list(entity.get("worksFor")):
+            if isinstance(works_for, dict):
+                works_for_object_ids.add(id(works_for))
+                ref = works_for.get("@id")
+                if isinstance(ref, str) and ref.strip():
+                    works_for_refs.add(ref.strip())
+
+    page_host = _domain(page_url)
+    businesses_by_key: dict[str, ParsedBusiness] = {}
+    organization_name: Optional[str] = None
+    org_domain: Optional[str] = None
+    for item in entities:
+        item_ref = item.get("@id")
+        if id(item) in works_for_object_ids or (isinstance(item_ref, str) and item_ref.strip() in works_for_refs):
+            continue
+        if not _is_business_schema(item):
+            continue
+        name = _plain_text(item.get("name"), 255)
+        if not name:
+            continue
+        raw_url = item.get("url")
+        if isinstance(raw_url, dict):
+            raw_url = raw_url.get("url")
+        website_url = _safe_https_url(raw_url)
+        website_domain = _domain(website_url)
+        if source_type == "official_business_website" and (not website_domain or website_domain == page_host):
+            website_url = website_url or (urlsplit(page_url).scheme + "://" + urlsplit(page_url).netloc if page_url else None)
+            website_domain = page_host or website_domain
+        elif website_domain == page_host:
+            # Directory/listing URLs identify the publisher, not the listed business's own domain.
+            website_url = None
+            website_domain = None
+        if not organization_name:
+            organization_name = name
+            org_domain = website_domain
+        telephone = _normal_phone(item.get("telephone"))
+        raw_email = item.get("email")
+        if isinstance(raw_email, list):
+            raw_email = raw_email[0] if raw_email else None
+        company_email = _normal_email(str(raw_email).removeprefix("mailto:")) if raw_email else None
+        address = item.get("address")
+        city, region, country_code = _address_parts(address)
+        raw_types = [str(value).rsplit("/", 1)[-1] for value in _as_list(item.get("@type", []))]
+        industry = next((value[:160] for value in raw_types if value.casefold() not in {"organization", "localbusiness"}), None)
+        description = _plain_text(item.get("description"), 1000)
+        key = website_domain or f"name:{name.casefold()}"
+        business = ParsedBusiness(
+            company_name=name,
+            website_url=website_url,
+            company_domain=website_domain,
+            description=description,
+            industry=industry,
+            city=city,
+            region=region,
+            country_code=country_code,
+            business_email=company_email,
+            business_phone=telephone,
+        )
+        existing = businesses_by_key.get(key)
+        if existing:
+            business = ParsedBusiness(
+                company_name=existing.company_name,
+                website_url=existing.website_url or business.website_url,
+                company_domain=existing.company_domain or business.company_domain,
+                description=existing.description or business.description,
+                industry=existing.industry or business.industry,
+                city=existing.city or business.city,
+                region=existing.region or business.region,
+                country_code=existing.country_code or business.country_code,
+                business_email=existing.business_email or business.business_email,
+                business_phone=existing.business_phone or business.business_phone,
+            )
+        businesses_by_key[key] = business
+
+    if not org_domain:
+        org_domain = page_host if source_type == "official_business_website" else None
+    contacts_by_key: dict[str, PageContact] = {}
+    for item in entities:
+        types = _type_names(item)
+        if "person" in types:
+            raw_name = item.get("name")
+            name = _plain_text(raw_name, 200)
+            if not _looks_like_person_name(name):
                 continue
-            email = item.get("email")
-            if isinstance(email, str):
-                normalized = _normal_email(email.removeprefix("mailto:"))
-                if normalized:
-                    works_for = item.get("worksFor")
-                    if isinstance(works_for, list):
-                        works_for = works_for[0] if works_for else None
-                    company = works_for.get("name") if isinstance(works_for, dict) else None
-                    if not isinstance(company, str):
-                        company = None
-                    name = item.get("name") if isinstance(item.get("name"), str) else None
-                    title = item.get("jobTitle") if isinstance(item.get("jobTitle"), str) else None
-                    profile = item.get("url") if isinstance(item.get("url"), str) else None
-                    people[normalized] = {
-                        "full_name": name.strip()[:200] or None if name else None,
-                        "job_title": title.strip()[:255] or None if title else None,
-                        "company_name": company.strip()[:255] or None if company else None,
-                        "profile_url": profile.strip()[:1000] or None if profile else None,
-                    }
-    return people, organization_name
+            works_for = item.get("worksFor")
+            if isinstance(works_for, list):
+                works_for = works_for[0] if works_for else None
+            company_name = _plain_text(works_for.get("name"), 255) if isinstance(works_for, dict) else organization_name
+            raw_email = item.get("email")
+            if isinstance(raw_email, list):
+                raw_email = raw_email[0] if raw_email else None
+            email = _normal_email(str(raw_email).removeprefix("mailto:")) if raw_email else None
+            person_company_domain = org_domain
+            if isinstance(works_for, dict):
+                works_for_url = works_for.get("url") if isinstance(works_for.get("url"), str) else None
+                person_company_domain = _domain(works_for_url) or person_company_domain
+            has_work_relation = isinstance(works_for, dict) or bool(organization_name)
+            if not _work_contact_email(email, person_company_domain, works_for=has_work_relation):
+                email = None
+            contact_type_values = item.get("contactType") or item.get("contactPoint")
+            if isinstance(contact_type_values, dict):
+                contact_type_values = contact_type_values.get("contactType")
+            contact_type = " ".join(str(value) for value in _as_list(contact_type_values)).casefold()
+            work_labeled = any(label in contact_type for label in _WORK_CONTACT_TYPES)
+            phone = _normal_phone(item.get("telephone")) if work_labeled else None
+            if not email and not phone:
+                continue
+            contact = PageContact(
+                email=email,
+                phone=phone,
+                full_name=name,
+                job_title=_plain_text(item.get("jobTitle"), 255),
+                company_name=company_name,
+                company_domain=person_company_domain,
+                profile_url=None,
+            )
+            contacts_by_key[email or phone or name.casefold()] = contact
+            continue
+
+        if not isinstance(item.get("contactType"), (str, list)):
+            continue
+        contact_type = " ".join(str(value) for value in _as_list(item.get("contactType"))).casefold()
+        if not any(label in contact_type for label in _WORK_CONTACT_TYPES):
+            continue
+        name = _plain_text(item.get("name"), 200)
+        raw_email = item.get("email")
+        email = _normal_email(str(raw_email).removeprefix("mailto:")) if isinstance(raw_email, str) else None
+        phone = _normal_phone(item.get("telephone"))
+        if name and _looks_like_person_name(name) and (email or phone):
+            contacts_by_key[email or phone or name.casefold()] = PageContact(
+                email=email,
+                phone=phone,
+                full_name=name,
+                job_title=_plain_text(item.get("jobTitle"), 255),
+                company_name=organization_name,
+                company_domain=org_domain,
+                profile_url=None,
+            )
+        elif businesses_by_key:
+            first_key = next(iter(businesses_by_key))
+            business = businesses_by_key[first_key]
+            businesses_by_key[first_key] = ParsedBusiness(
+                company_name=business.company_name,
+                website_url=business.website_url,
+                company_domain=business.company_domain,
+                description=business.description,
+                industry=business.industry,
+                city=business.city,
+                region=business.region,
+                country_code=business.country_code,
+                business_email=business.business_email or email,
+                business_phone=business.business_phone or phone,
+            )
+
+    return list(businesses_by_key.values())[:50], list(contacts_by_key.values())[:MAX_EMAILS_PER_PAGE], organization_name
 
 
-def parse_html_page(body: bytes, content_type: str) -> ParsedPage:
-    """Extract only published email addresses and optional schema.org identity hints."""
+def parse_html_page(
+    body: bytes,
+    content_type: str,
+    *,
+    page_url: Optional[str] = None,
+    source_type: str = "public_business_directory",
+) -> ParsedPage:
+    """Extract structured business data and only explicitly published work contacts."""
     match = re.search(r"charset\s*=\s*['\"]?([^;\s'\"]+)", content_type, flags=re.I)
     charset = match.group(1) if match else "utf-8"
     try:
@@ -347,40 +641,45 @@ def parse_html_page(body: bytes, content_type: str) -> ParsedPage:
         parser.feed(decoded)
         parser.close()
     except Exception:
-        # HTMLParser is deliberately tolerant, but malformed source markup
-        # must not abort the entire small batch.
+        # Malformed source markup must not abort a bounded batch.
         pass
 
-    emails: set[str] = set()
-    for candidate in parser.mailto_values:
-        normalized = _normal_email(candidate)
-        if normalized:
-            emails.add(normalized)
-    visible_text = " ".join(parser.text_parts)
-    for candidate in _EMAIL_RE.findall(visible_text):
-        normalized = _normal_email(candidate)
-        if normalized:
-            emails.add(normalized)
-        if len(emails) >= MAX_EMAILS_PER_PAGE:
-            break
-
-    people, organization_name = _jsonld_people(parser.jsonld_parts)
-    emails.update(people.keys())
     title = " ".join(" ".join(parser.title_parts).split())[:500] or None
-    title = title or organization_name
-    contacts: list[PageContact] = []
-    for email in sorted(emails)[:MAX_EMAILS_PER_PAGE]:
-        person = people.get(email, {})
-        contacts.append(
-            PageContact(
-                email=email,
-                full_name=person.get("full_name"),
-                job_title=person.get("job_title"),
-                company_name=person.get("company_name") or organization_name or title,
-                profile_url=person.get("profile_url"),
-            )
+    businesses, contacts, organization_name = _jsonld_businesses_and_people(
+        parser.jsonld_parts, page_url=page_url, source_type=source_type,
+    )
+    title = title or organization_name or _plain_text(parser.site_name, 500)
+
+    # Published role mailboxes are business-level contact points, never people.
+    visible_emails: set[str] = set()
+    for candidate in parser.mailto_values + _EMAIL_RE.findall(" ".join(parser.text_parts)):
+        normalized = _normal_email(candidate)
+        if normalized and _generic_mailbox(normalized):
+            visible_emails.add(normalized)
+        if len(visible_emails) >= MAX_EMAILS_PER_PAGE:
+            break
+    tel_candidates = [_normal_phone(value) for value in parser.tel_values]
+    tel_candidates = list(dict.fromkeys(value for value in tel_candidates if value))
+    if len(businesses) == 1:
+        business = businesses[0]
+        businesses[0] = ParsedBusiness(
+            company_name=business.company_name,
+            website_url=business.website_url,
+            company_domain=business.company_domain,
+            description=business.description or _plain_text(parser.description, 1000),
+            industry=business.industry,
+            city=business.city,
+            region=business.region,
+            country_code=business.country_code,
+            business_email=business.business_email or (sorted(visible_emails)[0] if visible_emails else None),
+            business_phone=business.business_phone or (tel_candidates[0] if tel_candidates else None),
         )
-    return ParsedPage(title=title, contacts=contacts, content_sha256=sha256(body).hexdigest())
+    return ParsedPage(
+        title=title,
+        businesses=businesses,
+        contacts=contacts,
+        content_sha256=sha256(body).hexdigest(),
+    )
 
 
 def _is_sensitive_query_key(value: str) -> bool:

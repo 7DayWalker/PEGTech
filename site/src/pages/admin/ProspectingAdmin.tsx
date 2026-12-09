@@ -29,11 +29,28 @@ import { ProspectingCampaignWorkspace } from "./ProspectingCampaignWorkspace";
 import { ProspectingActivityPanel } from "./ProspectingActivityPanel";
 
 type SourceStatus = "pending" | "approved" | "paused" | "rejected";
+type SourceType = "public_business_directory" | "official_business_website";
+type SourcePolicy = {
+  id: number | null;
+  source_type: SourceType;
+  label?: string;
+  status: SourceStatus;
+  use_permitted: boolean;
+  terms_url?: string | null;
+  privacy_policy_url?: string | null;
+  permission_basis_evidence?: string | null;
+  terms_review_evidence?: string | null;
+  policy_review_evidence?: string | null;
+  approval_note?: string | null;
+  approved_at?: string | null;
+};
 type Source = {
   id: number;
   label: string;
   origin_url: string;
   hostname: string;
+  source_type: SourceType;
+  catalog_policy_id?: number | null;
   terms_url?: string | null;
   privacy_policy_url?: string | null;
   permission_basis_evidence?: string | null;
@@ -68,6 +85,12 @@ type Prospect = {
   job_title?: string | null;
   email?: string | null;
   email_source_url?: string | null;
+  phone?: string | null;
+  phone_source_url?: string | null;
+  source_type?: SourceType | null;
+  auto_staged?: boolean;
+  follow_up_status?: string;
+  follow_up_label?: string;
   company_name?: string | null;
   company_domain?: string | null;
   company_city?: string | null;
@@ -94,6 +117,7 @@ type Run = {
   pages_requested: number;
   pages_fetched: number;
   prospects_staged: number;
+  companies_staged?: number;
   suppressed_skipped: number;
   status: string;
   robots_status?: string | null;
@@ -104,6 +128,7 @@ type Suppression = {
   id: number;
   email?: string | null;
   company_domain?: string | null;
+  phone?: string | null;
   reason: string;
   evidence: string;
   created_at?: string | null;
@@ -165,6 +190,9 @@ type ProspectDraft = {
   email: string;
   email_source_url: string;
   email_publication_confirmed: boolean;
+  phone: string;
+  phone_source_url: string;
+  phone_publication_confirmed: boolean;
   source_urls: string;
   source_evidence: string;
   company_name: string;
@@ -214,6 +242,9 @@ function draftFromProspect(item: Prospect): ProspectDraft {
     email: item.email || "",
     email_source_url: item.email_source_url || "",
     email_publication_confirmed: Boolean(item.email && item.email_source_url),
+    phone: item.phone || "",
+    phone_source_url: item.phone_source_url || "",
+    phone_publication_confirmed: Boolean(item.phone && item.phone_source_url),
     source_urls: (item.source_urls || []).join("\n"),
     source_evidence: item.source_evidence || "",
     company_name: item.company_name || "",
@@ -241,6 +272,7 @@ export function ProspectingAdmin() {
 
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
+  const [sourcePolicies, setSourcePolicies] = useState<SourcePolicy[]>([]);
   const [segmentOptions, setSegmentOptions] = useState<SegmentOption[]>([]);
   const [runSegmentId, setRunSegmentId] = useState("");
   const [runs, setRuns] = useState<Run[]>([]);
@@ -254,6 +286,17 @@ export function ProspectingAdmin() {
 
   const [sourceLabel, setSourceLabel] = useState("");
   const [sourceOrigin, setSourceOrigin] = useState("");
+  const [sourceType, setSourceType] = useState<SourceType>("public_business_directory");
+  const [policyType, setPolicyType] = useState<SourceType>("public_business_directory");
+  const [classTermsUrl, setClassTermsUrl] = useState("");
+  const [classPrivacyUrl, setClassPrivacyUrl] = useState("");
+  const [classPermissionEvidence, setClassPermissionEvidence] = useState("");
+  const [classTermsEvidence, setClassTermsEvidence] = useState("");
+  const [classPolicyEvidence, setClassPolicyEvidence] = useState("");
+  const [classApprovalNote, setClassApprovalNote] = useState("");
+  const [confirmClassPermission, setConfirmClassPermission] = useState(false);
+  const [confirmClassTerms, setConfirmClassTerms] = useState(false);
+  const [confirmClassPolicy, setConfirmClassPolicy] = useState(false);
   const [termsUrl, setTermsUrl] = useState("");
   const [privacyUrl, setPrivacyUrl] = useState("");
   const [reviewSourceId, setReviewSourceId] = useState("");
@@ -278,11 +321,13 @@ export function ProspectingAdmin() {
 
   const [suppressionEmail, setSuppressionEmail] = useState("");
   const [suppressionDomain, setSuppressionDomain] = useState("");
+  const [suppressionPhone, setSuppressionPhone] = useState("");
   const [suppressionReason, setSuppressionReason] = useState("");
   const [suppressionEvidence, setSuppressionEvidence] = useState("");
 
   const approvedSources = useMemo(() => sources.filter((source) => source.status === "approved" && source.use_permitted), [sources]);
   const selectedReviewSource = sources.find((source) => String(source.id) === reviewSourceId);
+  const selectedClassPolicy = sourcePolicies.find((policy) => policy.source_type === policyType);
   const filteredProspects = useMemo(() => {
     const query = prospectQuery.trim().toLowerCase();
     return prospects.filter((item) => {
@@ -299,17 +344,19 @@ export function ProspectingAdmin() {
     if (initializing || !user || user.typ !== "staff") return;
     if (!hasLoadedOnce.current) setLoading(true);
     try {
-      const [statusRes, sourcesRes, runsRes, prospectsRes, suppressionsRes, segmentsRes] = await Promise.all([
+      const [statusRes, sourcesRes, policiesRes, runsRes, prospectsRes, suppressionsRes, segmentsRes] = await Promise.all([
         api.get("/api/admin/prospecting/status"),
         api.get("/api/admin/prospecting/sources"),
+        api.get("/api/admin/prospecting/source-policies"),
         api.get("/api/admin/prospecting/runs?limit=30"),
         api.get("/api/admin/prospecting/people?limit=100"),
         api.get("/api/admin/prospecting/suppressions?limit=100"),
         api.get("/api/admin/prospecting/segments"),
       ]);
-      const [nextStatus, nextSources, nextRuns, nextProspects, nextSuppressions, nextSegments] = await Promise.all([
+      const [nextStatus, nextSources, nextPolicies, nextRuns, nextProspects, nextSuppressions, nextSegments] = await Promise.all([
         readResponse<AppStatus>(statusRes, "Could not load status."),
         readResponse<Source[]>(sourcesRes, "Could not load sources."),
+        readResponse<SourcePolicy[]>(policiesRes, "Could not load source-class policies."),
         readResponse<Run[]>(runsRes, "Could not load discovery runs."),
         readResponse<{ items: Prospect[]; total: number }>(prospectsRes, "Could not load people."),
         readResponse<{ items: Suppression[]; total: number }>(suppressionsRes, "Could not load suppressions."),
@@ -317,6 +364,7 @@ export function ProspectingAdmin() {
       ]);
       setStatus(nextStatus);
       setSources(nextSources);
+      setSourcePolicies(nextPolicies);
       setSegmentOptions(nextSegments);
       setRunSegmentId((current) => nextSegments.some((item) => item.status === "active" && String(item.id) === current) ? current : String(nextSegments.filter((item) => item.status === "active").sort((a, b) => a.priority_rank - b.priority_rank)[0]?.id || ""));
       setRuns(nextRuns);
@@ -437,6 +485,7 @@ export function ProspectingAdmin() {
       const res = await api.post("/api/admin/prospecting/sources", {
         label: sourceLabel,
         origin_url: sourceOrigin,
+        source_type: sourceType,
         terms_url: termsUrl || null,
         privacy_policy_url: privacyUrl || null,
       });
@@ -476,6 +525,47 @@ export function ProspectingAdmin() {
       setPolicyEvidence("");
       setApprovalNote("");
       show("Source approved for limited internal page review.", "success");
+    });
+  };
+
+  const approveSourcePolicy = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!confirmClassPermission || !confirmClassTerms || !confirmClassPolicy) {
+      show("Confirm the source-class permission, terms, and privacy/policy review.", "error");
+      return;
+    }
+    await perform(async () => {
+      const res = await api.post(`/api/admin/prospecting/source-policies/${policyType}/approve`, {
+        public_source_use_permitted: true,
+        terms_reviewed: true,
+        privacy_policy_reviewed: true,
+        terms_url: classTermsUrl || null,
+        privacy_policy_url: classPrivacyUrl || null,
+        permission_basis_evidence: classPermissionEvidence,
+        terms_review_evidence: classTermsEvidence,
+        policy_review_evidence: classPolicyEvidence,
+        approval_note: classApprovalNote,
+      });
+      await readResponse<SourcePolicy>(res, "Could not approve this source class.");
+      setConfirmClassPermission(false);
+      setConfirmClassTerms(false);
+      setConfirmClassPolicy(false);
+      setClassPermissionEvidence("");
+      setClassTermsEvidence("");
+      setClassPolicyEvidence("");
+      setClassApprovalNote("");
+      show("Source class approved. Exact source hosts still need catalog registration and host-level review.", "success");
+    });
+  };
+
+  const pauseSourcePolicy = async (policy: SourcePolicy) => {
+    await perform(async () => {
+      const res = await api.post(`/api/admin/prospecting/source-policies/${policy.source_type}/pause`, {
+        note: classApprovalNote.trim() || "Paused for a fresh source-class terms/privacy review.",
+      });
+      await readResponse<SourcePolicy>(res, "Could not pause this source class.");
+      setClassApprovalNote("");
+      show("Source class paused. Runs using its linked catalog hosts will be blocked before fetching.", "success");
     });
   };
 
@@ -539,6 +629,10 @@ export function ProspectingAdmin() {
       show("Verify the exact source page that explicitly publishes this email; do not infer or enrich addresses.", "error");
       return;
     }
+    if (prospectDraft.phone.trim() && (!prospectDraft.phone_publication_confirmed || !prospectDraft.phone_source_url.trim())) {
+      show("Verify the exact source page that explicitly publishes this business/work phone; do not infer or enrich it.", "error");
+      return;
+    }
     const evidenceUrls = prospectDraft.source_urls.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
     if (!evidenceUrls.length) {
       show("Keep at least one approved source link on the person record.", "error");
@@ -548,6 +642,10 @@ export function ProspectingAdmin() {
       show("The exact email-source URL must also be included among this person's source links.", "error");
       return;
     }
+    if (prospectDraft.phone.trim() && !evidenceUrls.includes(prospectDraft.phone_source_url.trim())) {
+      show("The exact phone-source URL must also be included among this person's source links.", "error");
+      return;
+    }
     await perform(async () => {
       const res = await api.put(`/api/admin/prospecting/people/${editingProspectId}/review`, {
         full_name: prospectDraft.full_name.trim() || null,
@@ -555,6 +653,9 @@ export function ProspectingAdmin() {
         email: prospectDraft.email.trim() || null,
         email_source_url: prospectDraft.email.trim() ? prospectDraft.email_source_url.trim() : null,
         email_publication_confirmed: Boolean(prospectDraft.email.trim() && prospectDraft.email_publication_confirmed),
+        phone: prospectDraft.phone.trim() || null,
+        phone_source_url: prospectDraft.phone.trim() ? prospectDraft.phone_source_url.trim() : null,
+        phone_publication_confirmed: Boolean(prospectDraft.phone.trim() && prospectDraft.phone_publication_confirmed),
         source_urls: evidenceUrls,
         source_evidence: prospectDraft.source_evidence.trim() || null,
         company_id: prospects.find((item) => item.id === editingProspectId)?.company_id ?? null,
@@ -579,20 +680,23 @@ export function ProspectingAdmin() {
     event.preventDefault();
     const email = suppressionEmail.trim();
     const domain = suppressionDomain.trim();
-    if (Boolean(email) === Boolean(domain)) {
-      show("Enter exactly one email address or company domain.", "error");
+    const phone = suppressionPhone.trim();
+    if ([email, domain, phone].filter(Boolean).length !== 1) {
+      show("Enter exactly one email address, company domain, or phone number.", "error");
       return;
     }
     await perform(async () => {
       const res = await api.post("/api/admin/prospecting/suppressions", {
         email: email || null,
         company_domain: domain || null,
+        phone: phone || null,
         reason: suppressionReason,
         evidence: suppressionEvidence,
       });
       const row = await readResponse<Suppression & { already_present?: boolean }>(res, "Could not record this suppression.");
       setSuppressionEmail("");
       setSuppressionDomain("");
+      setSuppressionPhone("");
       setSuppressionReason("");
       setSuppressionEvidence("");
       show(row.already_present ? "This identifier was already suppressed." : "Suppression recorded locally and applied to matching prospects.", "success");
@@ -619,7 +723,7 @@ export function ProspectingAdmin() {
             <div><Badge variant="accent" className="mb-3">PEGTech internal use only</Badge></div>
             <h1 className="text-3xl font-bold text-white">AI Lead Research</h1>
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              PEGTech-native workflow to define an ICP, research company candidates across the public web, verify sources, stage leads, and manage manual follow-up. Search and AI scoring are suggestions—not verification.
+              Search any business category by location; an ICP is optional. PEGTech automates permitted discovery, page inspection, extraction, suppression checks, and staging from approved sources. Staff verify cited evidence before manual follow-up; nothing is sent or scheduled.
             </p>
           </div>
           <button onClick={() => void load()} disabled={busy} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}>
@@ -632,9 +736,9 @@ export function ProspectingAdmin() {
             <AlertTriangle className="mt-0.5 shrink-0 text-amber-300" size={19} />
             <div className="text-sm text-slate-200">
               <p className="font-semibold text-amber-100">{approvedSources.length ? `${approvedSources.length} source(s) are owner-approved for the recorded limited use; public visibility alone is not permission.` : "No sources are pre-approved. Public visibility is not permission."}</p>
-              <p className="mt-1 text-slate-300">The optional AI web search returns company-level result cards only; it does not crawl result pages or search social profiles. Results stay in the current browser view until staff verifies the cited page. A company can enter PEGTech only after its exact source host is owner-approved. Separate page fetching remains off by default, bounded, and limited to exact submitted URLs.</p>
-              <p className="mt-2 text-xs text-amber-100">Source approval is not consent to direct-market to an individual. The DPO/legal reviewer must approve the personal-data use, notice, lawful basis, consent requirements, external AI/search data flow and retention before personal records or outreach are used. V1 only drafts and logs; it does not send.</p>
-              <p className="mt-2 text-xs text-slate-400">Web search and the existing AI provider chain may incur third-party usage charges. Search API keys remain server-side. Review provider terms, privacy and pricing before enabling the feature; direct page fetching may also use hosting bandwidth.</p>
+              <p className="mt-1 text-slate-300">The staff-triggered search inspects only citations on exact-host sources in the owner/DPO-approved catalog. Page fetching remains bounded, HTTPS-only, network-safe and robots-aware. Source type and evidence citations stay visible on staged records.</p>
+              <p className="mt-2 text-xs text-amber-100">Named business/work contacts are staged only when explicitly present on a cited allowed page. Search/AI relevance is not verification. Staff must review the business and contact evidence before reaching out; outreach, sending, and scheduling remain manual.</p>
+              <p className="mt-2 text-xs text-slate-400">Search-provider keys stay server-side. Keep each provider's terms, privacy/data-flow review, rate limits and pricing covered by the approved policy; additional vendors need their own adapter.</p>
             </div>
           </div>
         </Card>
@@ -721,12 +825,56 @@ export function ProspectingAdmin() {
           )}
         </Card>
 
+        <Card className="border-indigo-400/20 bg-indigo-500/[0.035]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">Owner/DPO source-class catalog</h2>
+              <p className="mt-1 max-w-3xl text-sm text-slate-400">Approve source classes and their terms/privacy review once. Each directory provider or official business website host still needs exact-host registration and owner review; only catalog-approved sources can be fetched.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {sourcePolicies.map((policy) => <Badge key={policy.source_type} variant={sourceStatusClass(policy.status)}>{policy.source_type === "public_business_directory" ? "Directories" : "Official business sites"}: {policy.status}</Badge>)}
+            </div>
+          </div>
+          {!isOwner && <p className="mt-3 rounded-xl bg-white/5 p-3 text-xs text-slate-300">Owner access is required to approve or pause a source class.</p>}
+          {isOwner && (
+            <form onSubmit={(event) => void approveSourcePolicy(event)} className="mt-4 grid gap-3 lg:grid-cols-2">
+              <Field label="Source class">
+                <select value={policyType} onChange={(event) => setPolicyType(event.target.value as SourceType)} className={inputClass}>
+                  <option value="public_business_directory">Public business directory</option>
+                  <option value="official_business_website">Official business website</option>
+                </select>
+              </Field>
+              <div className="flex items-end gap-2">
+                <Badge variant={sourceStatusClass(selectedClassPolicy?.status || "pending")}>{selectedClassPolicy?.status || "pending"}</Badge>
+                {selectedClassPolicy?.approved_at && <span className="text-xs text-slate-500">Reviewed {dateLabel(selectedClassPolicy.approved_at)}</span>}
+              </div>
+              <Field label="Class terms URL (if available)"><input value={classTermsUrl} onChange={(event) => setClassTermsUrl(event.target.value)} className={inputClass} placeholder="https://…/terms" /></Field>
+              <Field label="Class privacy policy URL (if available)"><input value={classPrivacyUrl} onChange={(event) => setClassPrivacyUrl(event.target.value)} className={inputClass} placeholder="https://…/privacy" /></Field>
+              <Field label="Evidence intended class use is permitted"><textarea required minLength={10} maxLength={4000} rows={2} value={classPermissionEvidence} onChange={(event) => setClassPermissionEvidence(event.target.value)} className={inputClass} placeholder="Record permission basis, source class scope, and any limits." /></Field>
+              <Field label="Source-class terms review"><textarea required minLength={10} maxLength={4000} rows={2} value={classTermsEvidence} onChange={(event) => setClassTermsEvidence(event.target.value)} className={inputClass} placeholder="Document reviewed terms, version/date, and allowed use." /></Field>
+              <Field label="Privacy / provider data-flow review"><textarea required minLength={10} maxLength={4000} rows={2} value={classPolicyEvidence} onChange={(event) => setClassPolicyEvidence(event.target.value)} className={inputClass} placeholder="Record DPO/privacy review, search-provider data flow, and applicable safeguards." /></Field>
+              <Field label="Owner approval note"><input required minLength={5} maxLength={1000} value={classApprovalNote} onChange={(event) => setClassApprovalNote(event.target.value)} className={inputClass} placeholder="Scope and limits for approved source class" /></Field>
+              <div className="space-y-2 text-xs text-slate-300 lg:col-span-2">
+                <Confirm checked={confirmClassPermission} onChange={setConfirmClassPermission}>I confirmed that this source class may be used for the recorded limited business research.</Confirm>
+                <Confirm checked={confirmClassTerms} onChange={setConfirmClassTerms}>I reviewed applicable source/provider terms and documented the permitted scope.</Confirm>
+                <Confirm checked={confirmClassPolicy} onChange={setConfirmClassPolicy}>I reviewed privacy, DPO, provider data-flow, and policy requirements for this class.</Confirm>
+              </div>
+              <div className="flex flex-wrap gap-2 lg:col-span-2">
+                <button disabled={busy || selectedClassPolicy?.status === "approved" || !confirmClassPermission || !confirmClassTerms || !confirmClassPolicy} className={`${buttonClass} bg-indigo-600 text-white hover:bg-indigo-500`}><CheckCircle2 size={15} /> Approve source class</button>
+                {selectedClassPolicy?.status === "approved" && <button type="button" disabled={busy} onClick={() => void pauseSourcePolicy(selectedClassPolicy)} className={`${buttonClass} border border-amber-300/20 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20`}>Pause class</button>}
+              </div>
+              {selectedClassPolicy?.status === "approved" && <p className="text-xs text-amber-100 lg:col-span-2">A fresh approval requires pausing this class first. Pausing blocks future use of linked hosts.</p>}
+            </form>
+          )}
+        </Card>
+
         <div className="grid gap-6 xl:grid-cols-2">
           <Card>
             <h2 className="text-lg font-bold text-white">1. Propose a source</h2>
             <p className="mt-1 mb-4 text-sm text-slate-400">Register a specific website or directory. This creates a pending record only; it makes no network request.</p>
             <form onSubmit={(event) => void createSource(event)} className="space-y-3">
-              <Field label="Source label"><input required maxLength={160} value={sourceLabel} onChange={(event) => setSourceLabel(event.target.value)} className={inputClass} placeholder="Official business directory" /></Field>
+              <Field label="Source label"><input required maxLength={160} value={sourceLabel} onChange={(event) => setSourceLabel(event.target.value)} className={inputClass} placeholder="Business directory or company website" /></Field>
+              <Field label="Source type"><select value={sourceType} onChange={(event) => setSourceType(event.target.value as SourceType)} className={inputClass}><option value="public_business_directory">Public business directory</option><option value="official_business_website">Official business website</option></select></Field>
               <Field label="Website origin (HTTPS only)"><input required value={sourceOrigin} onChange={(event) => setSourceOrigin(event.target.value)} className={inputClass} placeholder="https://directory.example" /></Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Terms URL (if available)"><input value={termsUrl} onChange={(event) => setTermsUrl(event.target.value)} className={inputClass} placeholder="https://…/terms" /></Field>
@@ -789,6 +937,7 @@ export function ProspectingAdmin() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-semibold text-white">{source.label}</h3>
                         <Badge variant={sourceStatusClass(source.status)}>{source.status}</Badge>
+                        <Badge variant="default">{source.source_type === "official_business_website" ? "Official business website" : "Public business directory"}</Badge>
                       </div>
                       <a className="mt-1 inline-flex items-center gap-1 text-sm text-blue-300 hover:text-blue-200" href={source.origin_url} target="_blank" rel="noreferrer">{source.origin_url}<ExternalLink size={12} /></a>
                       <p className="mt-2 text-xs text-slate-400">Robots: {source.robots_status || "not checked"}{source.robots_checked_at ? ` · ${dateLabel(source.robots_checked_at)}` : ""}{source.robots_crawl_delay_seconds ? ` · delay ${source.robots_crawl_delay_seconds}s` : ""}</p>
@@ -864,7 +1013,7 @@ export function ProspectingAdmin() {
                       <span className="font-medium text-white">{run.source_label || `Source ${run.source_id}`}</span>
                       <Badge variant={run.status === "complete" ? "success" : run.status === "queued" || run.status === "running" || run.status.includes("blocked") ? "warning" : "default"}>{run.status}</Badge>
                     </div>
-                    <p className="mt-1 text-xs text-slate-400">{dateLabel(run.created_at)} · {run.segment_id ? (segmentOptions.find((segment) => segment.id === run.segment_id)?.name || "Segment assigned") : "Unassigned"} · {run.pages_fetched}/{run.pages_requested} pages · {run.prospects_staged} new contacts · {run.suppressed_skipped} suppressed</p>
+                    <p className="mt-1 text-xs text-slate-400">{dateLabel(run.created_at)} · {run.segment_id ? (segmentOptions.find((segment) => segment.id === run.segment_id)?.name || "Segment assigned") : "Unassigned"} · {run.pages_fetched}/{run.pages_requested} pages · {run.companies_staged ?? 0} new businesses · {run.prospects_staged} named contacts · {run.suppressed_skipped} suppressed</p>
                     {run.error && <p className="mt-1 text-xs text-amber-200">{run.error}</p>}
                     <ul className="mt-2 space-y-1 break-all text-xs text-slate-500">{run.page_urls.map((url) => <li key={url}>{url}</li>)}</ul>
                   </div>
@@ -880,7 +1029,7 @@ export function ProspectingAdmin() {
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-white">Decision-maker review</h2>
-              <p className="mt-1 text-sm text-slate-400">People are separate from company records. Email is retained only with a reviewed source link that explicitly publishes it; no inference or enrichment.</p>
+              <p className="mt-1 text-sm text-slate-400">People are separate from company records. A business/work email or phone stays only when its exact approved-source page explicitly publishes it. Ready-for-manual-follow-up is not verification.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <div className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" /><input value={prospectQuery} onChange={(event) => setProspectQuery(event.target.value)} className={`${inputClass} min-w-[210px] pl-9`} placeholder="Search people or companies" /></div>
@@ -898,12 +1047,12 @@ export function ProspectingAdmin() {
                 {filteredProspects.map((item) => (
                   <tbody key={item.id} className="border-t border-white/10">
                     <tr className="align-top text-slate-300">
-                      <td className="px-3 py-3"><p className="font-medium text-white">{item.full_name || "Name not published"}</p>{item.email && <a href={`mailto:${item.email}`} className="mt-1 block break-all text-xs text-blue-300">{item.email}</a>}</td>
+                      <td className="px-3 py-3"><p className="font-medium text-white">{item.full_name || "Name not published"}</p>{item.email && <a href={`mailto:${item.email}`} className="mt-1 block break-all text-xs text-blue-300">{item.email}</a>}{item.phone && <a href={`tel:${item.phone}`} className="mt-1 block break-all text-xs text-blue-300">{item.phone}</a>}{item.auto_staged && <p className="mt-1 text-[10px] text-slate-500">{item.source_type === "official_business_website" ? "Official business website" : "Public business directory"}</p>}</td>
                       <td className="px-3 py-3">{item.job_title || "—"}</td>
                       <td className="px-3 py-3"><p>{item.company_name || "Company not linked"}</p><p className="mt-1 text-xs text-slate-500">{item.company_domain || "Domain not listed"}</p></td>
                       <td className="px-3 py-3">{[item.company_city, item.company_country_code].filter(Boolean).join(", ") || "—"}</td>
-                      <td className="px-3 py-3"><Badge variant={item.review_status === "approved" ? "success" : item.review_status === "pending" ? "warning" : "default"}>{item.review_status}</Badge>{item.opted_out && <div className="mt-1"><Badge variant="warning">opted out</Badge></div>}<p className="mt-1 text-[11px] text-slate-500">Fit: {item.fit_status}{item.fit_score != null ? ` · ${item.fit_score}/100` : ""}</p></td>
-                      <td className="px-3 py-3"><div className="space-y-1">{(item.source_urls || []).slice(0, 3).map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="block max-w-[180px] truncate text-xs text-blue-300">Open source ↗</a>)}{item.email_source_url && <p className="text-[10px] text-slate-500">Email cited separately</p>}</div></td>
+                      <td className="px-3 py-3"><Badge variant={item.review_status === "approved" ? "success" : item.review_status === "pending" ? "warning" : "default"}>{item.review_status}</Badge>{item.auto_staged && item.follow_up_status === "ready_for_manual_follow_up" && <div className="mt-1"><Badge variant="accent">Ready for manual follow-up</Badge><p className="mt-1 max-w-[180px] text-[10px] text-slate-500">Not human-verified; check citation before contact.</p></div>}{item.opted_out && <div className="mt-1"><Badge variant="warning">opted out</Badge></div>}<p className="mt-1 text-[11px] text-slate-500">Fit: {item.fit_status}{item.fit_score != null ? ` · ${item.fit_score}/100 suggestion` : ""}</p></td>
+                      <td className="px-3 py-3"><div className="space-y-1">{(item.source_urls || []).slice(0, 3).map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="block max-w-[180px] truncate text-xs text-blue-300">Open source ↗</a>)}{item.email_source_url && <p className="text-[10px] text-slate-500">Email citation present</p>}{item.phone_source_url && <p className="text-[10px] text-slate-500">Work-phone citation present</p>}</div></td>
                       <td className="px-3 py-3"><div className="flex gap-2"><button onClick={() => setActivityProspectId(activityProspectId === item.id ? null : item.id)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10`}>Follow-up</button><button onClick={() => openReview(item)} className={`${buttonClass} border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10`}>Review</button></div></td>
                     </tr>
                     {editingProspectId === item.id && prospectDraft && (
@@ -911,8 +1060,10 @@ export function ProspectingAdmin() {
                         <form onSubmit={(event) => void saveProspectReview(event)} className="grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2 xl:grid-cols-3">
                           <Field label="Full name"><input value={prospectDraft.full_name} onChange={(event) => setProspectDraft({ ...prospectDraft, full_name: event.target.value })} className={inputClass} /></Field>
                           <Field label="Job title"><input value={prospectDraft.job_title} onChange={(event) => setProspectDraft({ ...prospectDraft, job_title: event.target.value })} className={inputClass} /></Field>
-                          <Field label="Published email only"><input type="email" value={prospectDraft.email} onChange={(event) => setProspectDraft({ ...prospectDraft, email: event.target.value })} className={inputClass} /></Field>
+                          <Field label="Published business email only"><input type="email" value={prospectDraft.email} onChange={(event) => setProspectDraft({ ...prospectDraft, email: event.target.value })} className={inputClass} /></Field>
                           <Field label="Exact email publication URL"><input type="url" value={prospectDraft.email_source_url} onChange={(event) => setProspectDraft({ ...prospectDraft, email_source_url: event.target.value })} className={inputClass} placeholder="Must be included in source links" /></Field>
+                          <Field label="Published work phone only"><input type="tel" maxLength={40} value={prospectDraft.phone} onChange={(event) => setProspectDraft({ ...prospectDraft, phone: event.target.value })} className={inputClass} /></Field>
+                          <Field label="Exact work-phone publication URL"><input type="url" value={prospectDraft.phone_source_url} onChange={(event) => setProspectDraft({ ...prospectDraft, phone_source_url: event.target.value })} className={inputClass} placeholder="Must be included in source links" /></Field>
                           <Field label="Company name"><input readOnly={Boolean(item.company_id)} value={prospectDraft.company_name} onChange={(event) => setProspectDraft({ ...prospectDraft, company_name: event.target.value })} className={`${inputClass} ${item.company_id ? "opacity-70" : ""}`} /></Field>
                           <Field label="Company domain"><input readOnly={Boolean(item.company_id)} value={prospectDraft.company_domain} onChange={(event) => setProspectDraft({ ...prospectDraft, company_domain: event.target.value })} className={`${inputClass} ${item.company_id ? "opacity-70" : ""}`} placeholder="example.com" /></Field>
                           <Field label="Profile URL (HTTPS)"><input value={prospectDraft.profile_url} onChange={(event) => setProspectDraft({ ...prospectDraft, profile_url: event.target.value })} className={inputClass} placeholder="https://…" /></Field>
@@ -923,8 +1074,9 @@ export function ProspectingAdmin() {
                           <div className="sm:col-span-2 xl:col-span-3"><Field label="Source URLs · one per line"><textarea required rows={2} value={prospectDraft.source_urls} onChange={(event) => setProspectDraft({ ...prospectDraft, source_urls: event.target.value })} className={`${inputClass} font-mono text-xs`} /></Field></div>
                           <div className="sm:col-span-2 xl:col-span-3"><Field label="Source evidence summary"><textarea rows={2} value={prospectDraft.source_evidence} onChange={(event) => setProspectDraft({ ...prospectDraft, source_evidence: event.target.value })} className={inputClass} /></Field></div>
                           <div className="sm:col-span-2 xl:col-span-3"><Field label="Fit rationale"><textarea rows={2} value={prospectDraft.fit_notes} onChange={(event) => setProspectDraft({ ...prospectDraft, fit_notes: event.target.value })} className={inputClass} /></Field></div>
-                          {prospectDraft.email && <div className="sm:col-span-2 xl:col-span-3"><Confirm checked={prospectDraft.email_publication_confirmed} onChange={(checked) => setProspectDraft({ ...prospectDraft, email_publication_confirmed: checked })}>I verified that the cited reviewed source page explicitly publishes this email address. No inferred or enriched email.</Confirm></div>}
-                          <div className="sm:col-span-2 xl:col-span-3"><Confirm checked={prospectDraft.opted_out} disabled={item.opted_out} onChange={(checked) => setProspectDraft({ ...prospectDraft, opted_out: checked })}>Mark as opted out. If an email is recorded, it will be added to PEGTech's permanent local suppression ledger.</Confirm></div>
+                          {prospectDraft.email && <div className="sm:col-span-2 xl:col-span-3"><Confirm checked={prospectDraft.email_publication_confirmed} onChange={(checked) => setProspectDraft({ ...prospectDraft, email_publication_confirmed: checked })}>I verified that the cited reviewed source page explicitly publishes this business/work email. No inferred or enriched email.</Confirm></div>}
+                          {prospectDraft.phone && <div className="sm:col-span-2 xl:col-span-3"><Confirm checked={prospectDraft.phone_publication_confirmed} onChange={(checked) => setProspectDraft({ ...prospectDraft, phone_publication_confirmed: checked })}>I verified that the cited reviewed source page explicitly publishes this business/work phone. No inferred or enriched number.</Confirm></div>}
+                          <div className="sm:col-span-2 xl:col-span-3"><Confirm checked={prospectDraft.opted_out} disabled={item.opted_out} onChange={(checked) => setProspectDraft({ ...prospectDraft, opted_out: checked })}>Mark this person as opted out. Recorded business/work contact details are added to the local suppression ledger.</Confirm></div>
                           <div className="sm:col-span-2 xl:col-span-3 flex gap-2"><button disabled={busy} className={`${buttonClass} bg-emerald-600 text-white hover:bg-emerald-500`}><CheckCircle2 size={15} /> Save review</button><button type="button" onClick={() => { setEditingProspectId(null); setProspectDraft(null); }} className={`${buttonClass} border border-white/10 text-slate-300`}>Cancel</button></div>
                         </form>
                       </td></tr>
@@ -943,9 +1095,10 @@ export function ProspectingAdmin() {
             <h2 className="text-lg font-bold text-white">5. Local do-not-contact ledger</h2>
             <p className="mt-1 mb-4 text-sm text-slate-400">Suppressions are kept only in PEGTech's database and applied before future staging. Nothing is synced to a provider.</p>
             <form onSubmit={(event) => void createSuppression(event)} className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 <Field label="Email (or leave blank)"><input type="email" value={suppressionEmail} onChange={(event) => setSuppressionEmail(event.target.value)} className={inputClass} placeholder="person@company.com" /></Field>
                 <Field label="Company domain (or leave blank)"><input value={suppressionDomain} onChange={(event) => setSuppressionDomain(event.target.value)} className={inputClass} placeholder="company.com" /></Field>
+                <Field label="Phone number (or leave blank)"><input type="tel" maxLength={40} value={suppressionPhone} onChange={(event) => setSuppressionPhone(event.target.value)} className={inputClass} placeholder="Published work number" /></Field>
               </div>
               <Field label="Reason"><input required maxLength={120} value={suppressionReason} onChange={(event) => setSuppressionReason(event.target.value)} className={inputClass} placeholder="Contact opted out" /></Field>
               <Field label="Evidence"><textarea required minLength={3} maxLength={2000} rows={2} value={suppressionEvidence} onChange={(event) => setSuppressionEvidence(event.target.value)} className={inputClass} placeholder="Record the request or source of the suppression." /></Field>
@@ -958,7 +1111,7 @@ export function ProspectingAdmin() {
               <div className="mt-4 max-h-[420px] space-y-2 overflow-auto">
                 {suppressions.map((row) => (
                   <div key={row.id} className="rounded-xl border border-white/10 bg-slate-950/30 p-3">
-                    <div className="flex items-center justify-between gap-2"><span className="break-all text-sm font-medium text-white">{row.email || row.company_domain}</span><Badge variant="warning">suppressed</Badge></div>
+                    <div className="flex items-center justify-between gap-2"><span className="break-all text-sm font-medium text-white">{row.email || row.company_domain || row.phone}</span><Badge variant="warning">suppressed</Badge></div>
                     <p className="mt-1 text-xs text-slate-400">{row.reason} · {dateLabel(row.created_at)}</p>
                     <p className="mt-1 text-xs text-slate-500">{row.evidence}</p>
                   </div>

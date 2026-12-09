@@ -3,7 +3,7 @@
 FROM node:22-slim AS frontend
 WORKDIR /site
 COPY site/package.json site/package-lock.json ./
-RUN npm install
+RUN npm ci
 COPY site/ ./
 RUN npm run build
 

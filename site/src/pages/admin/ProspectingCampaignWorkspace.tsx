@@ -12,7 +12,7 @@ const inputClass = "w-full rounded-xl border border-white/10 bg-slate-950/60 px-
 const buttonClass = "inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40";
 const labelClass = "mb-1 block text-xs font-medium text-slate-300";
 
-type SourceOption = { id: number; label: string; origin_url: string; hostname: string; status: string; use_permitted: boolean };
+type SourceOption = { id: number; label: string; origin_url: string; hostname: string; source_type: "public_business_directory" | "official_business_website"; status: string; use_permitted: boolean };
 type Segment = {
   id: number;
   slug: string;
@@ -34,6 +34,14 @@ type Company = {
   website_url?: string | null;
   company_domain?: string | null;
   industry?: string | null;
+  business_email?: string | null;
+  business_email_source_url?: string | null;
+  business_phone?: string | null;
+  business_phone_source_url?: string | null;
+  source_type?: string | null;
+  auto_staged?: boolean;
+  follow_up_status?: string;
+  follow_up_label?: string;
   description?: string | null;
   city?: string | null;
   region?: string | null;
@@ -69,6 +77,13 @@ type CompanyDraft = {
   city: string;
   region: string;
   country_code: string;
+  source_urls: string;
+  business_email: string;
+  business_email_source_url: string;
+  business_email_publication_confirmed: boolean;
+  business_phone: string;
+  business_phone_source_url: string;
+  business_phone_publication_confirmed: boolean;
   source_evidence: string;
   review_status: Company["review_status"];
   review_note: string;
@@ -85,8 +100,11 @@ type PersonDraft = {
   profile_url: string;
   source_urls: string;
   email_source_url: string;
+  phone: string;
+  phone_source_url: string;
   source_evidence: string;
   email_publication_confirmed: boolean;
+  phone_publication_confirmed: boolean;
 };
 
 async function readResponse<T>(res: Response, fallback: string): Promise<T> {
@@ -146,6 +164,13 @@ function companyDraftFrom(item: Company): CompanyDraft {
     city: item.city || "",
     region: item.region || "",
     country_code: item.country_code || "NG",
+    source_urls: (item.source_urls || []).join("\n"),
+    business_email: item.business_email || "",
+    business_email_source_url: item.business_email_source_url || "",
+    business_email_publication_confirmed: false,
+    business_phone: item.business_phone || "",
+    business_phone_source_url: item.business_phone_source_url || "",
+    business_phone_publication_confirmed: false,
     source_evidence: item.source_evidence || "",
     review_status: item.review_status,
     review_note: item.review_note || "",
@@ -172,10 +197,10 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
   const [activityCompanyId, setActivityCompanyId] = useState<number | null>(null);
   const [sourceId, setSourceId] = useState("");
   const [companyForm, setCompanyForm] = useState({
-    company_name: "", segment_id: "", website_url: "", industry: "", description: "", city: "Lagos", region: "", country_code: "NG", source_url: "", source_evidence: "",
+    company_name: "", segment_id: "", website_url: "", industry: "", description: "", city: "Lagos", region: "", country_code: "NG", source_url: "", source_evidence: "", business_email: "", business_email_publication_confirmed: false, business_phone: "", business_phone_publication_confirmed: false,
   });
   const [personForm, setPersonForm] = useState<PersonDraft>({
-    company_id: "", full_name: "", job_title: "", email: "", profile_url: "", source_urls: "", email_source_url: "", source_evidence: "", email_publication_confirmed: false,
+    company_id: "", full_name: "", job_title: "", email: "", phone: "", profile_url: "", source_urls: "", email_source_url: "", phone_source_url: "", source_evidence: "", email_publication_confirmed: false, phone_publication_confirmed: false,
   });
 
   const load = useCallback(async () => {
@@ -191,7 +216,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
       ]);
       setSegments(nextSegments);
       setCompanies(nextCompanies.items);
-      setCompanyForm((current) => ({ ...current, segment_id: current.segment_id || String(nextSegments.find((item) => item.slug === "sme-founders")?.id || "") }));
+      setCompanyForm((current) => ({ ...current, segment_id: nextSegments.some((item) => String(item.id) === current.segment_id) ? current.segment_id : "" }));
       const selectableCompanies = nextCompanies.items.filter((item) => !item.opted_out);
       setPersonForm((current) => ({
         ...current,
@@ -263,6 +288,11 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
     event.preventDefault();
     const source = approvedSources.find((item) => String(item.id) === sourceId);
     if (!source) { show("An owner-approved source is required before company records can be created.", "error"); return; }
+    const businessEmail = companyForm.business_email.trim();
+    const businessPhone = companyForm.business_phone.trim();
+    const sourceUrl = companyForm.source_url.trim();
+    if (businessEmail && !companyForm.business_email_publication_confirmed) { show("Confirm that the exact cited page explicitly publishes this business email.", "error"); return; }
+    if (businessPhone && !companyForm.business_phone_publication_confirmed) { show("Confirm that the exact cited page explicitly publishes this business phone.", "error"); return; }
     await perform(async () => {
       const res = await api.post("/api/admin/prospecting/companies", {
         company_name: companyForm.company_name,
@@ -273,12 +303,18 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         city: companyForm.city.trim() || null,
         region: companyForm.region.trim() || null,
         country_code: companyForm.country_code.trim().toUpperCase() || null,
-        source_urls: [companyForm.source_url.trim()],
+        business_email: businessEmail || null,
+        business_email_source_url: businessEmail ? sourceUrl : null,
+        business_email_publication_confirmed: Boolean(businessEmail && companyForm.business_email_publication_confirmed),
+        business_phone: businessPhone || null,
+        business_phone_source_url: businessPhone ? sourceUrl : null,
+        business_phone_publication_confirmed: Boolean(businessPhone && companyForm.business_phone_publication_confirmed),
+        source_urls: [sourceUrl],
         source_evidence: companyForm.source_evidence.trim(),
       });
       await readResponse<Company>(res, "Could not create this company record.");
-      setCompanyForm((current) => ({ ...current, company_name: "", website_url: "", industry: "", description: "", source_url: "", source_evidence: "" }));
-      show("Company record staged for human review. No email was inferred or enriched.", "success");
+      setCompanyForm((current) => ({ ...current, company_name: "", website_url: "", industry: "", description: "", source_url: "", source_evidence: "", business_email: "", business_email_publication_confirmed: false, business_phone: "", business_phone_publication_confirmed: false }));
+      show("Company record staged for human review. No email or phone was inferred or enriched.", "success");
     });
   };
 
@@ -287,6 +323,23 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
     if (!editingCompanyId || !companyDraft) return;
     const score = companyDraft.fit_score.trim() ? Number(companyDraft.fit_score) : null;
     if (score !== null && (!Number.isInteger(score) || score < 0 || score > 100)) { show("Fit score must be a whole number from 0 to 100.", "error"); return; }
+    const sourceUrls = lines(companyDraft.source_urls);
+    const currentCompany = companies.find((item) => item.id === editingCompanyId);
+    const currentSourceUrls = currentCompany?.source_urls || [];
+    const sourceUrlsChanged = JSON.stringify(sourceUrls) !== JSON.stringify(currentSourceUrls);
+    const businessEmail = companyDraft.business_email.trim();
+    const businessEmailSource = companyDraft.business_email_source_url.trim();
+    const businessEmailChanged = businessEmail !== (currentCompany?.business_email || "").trim();
+    const businessEmailSourceChanged = businessEmailSource !== (currentCompany?.business_email_source_url || "").trim();
+    const businessPhone = companyDraft.business_phone.trim();
+    const businessPhoneSource = companyDraft.business_phone_source_url.trim();
+    const businessPhoneChanged = businessPhone !== (currentCompany?.business_phone || "").trim();
+    const businessPhoneSourceChanged = businessPhoneSource !== (currentCompany?.business_phone_source_url || "").trim();
+    if (sourceUrlsChanged && !sourceUrls.length) { show("Keep at least one owner-approved source link on the company record.", "error"); return; }
+    if (businessEmail && (businessEmailChanged || businessEmailSourceChanged) && (!companyDraft.business_email_publication_confirmed || !businessEmailSource)) { show("Verify the exact source page that explicitly publishes this business email.", "error"); return; }
+    if (businessEmail && businessEmailSource && !sourceUrls.includes(businessEmailSource)) { show("The exact business-email source page must also appear in the company source links.", "error"); return; }
+    if (businessPhone && (businessPhoneChanged || businessPhoneSourceChanged) && (!companyDraft.business_phone_publication_confirmed || !businessPhoneSource)) { show("Verify the exact source page that explicitly publishes this business phone.", "error"); return; }
+    if (businessPhone && businessPhoneSource && !sourceUrls.includes(businessPhoneSource)) { show("The exact business-phone source page must also appear in the company source links.", "error"); return; }
     await perform(async () => {
       const res = await api.put(`/api/admin/prospecting/companies/${editingCompanyId}/review`, {
         company_name: companyDraft.company_name.trim(),
@@ -298,6 +351,13 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         city: companyDraft.city.trim() || null,
         region: companyDraft.region.trim() || null,
         country_code: companyDraft.country_code.trim().toUpperCase() || null,
+        business_email: businessEmail || null,
+        business_email_source_url: businessEmail ? businessEmailSource : null,
+        business_email_publication_confirmed: Boolean(businessEmail && companyDraft.business_email_publication_confirmed),
+        business_phone: businessPhone || null,
+        business_phone_source_url: businessPhone ? businessPhoneSource : null,
+        business_phone_publication_confirmed: Boolean(businessPhone && companyDraft.business_phone_publication_confirmed),
+        ...(sourceUrlsChanged ? { source_urls: sourceUrls } : {}),
         source_evidence: companyDraft.source_evidence.trim() || null,
         review_status: companyDraft.review_status,
         review_note: companyDraft.review_note.trim() || null,
@@ -319,11 +379,18 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
     if (!source) { show("An owner-approved source is required before decision-maker records can be created.", "error"); return; }
     const sourceUrls = lines(personForm.source_urls);
     const email = personForm.email.trim();
+    const phone = personForm.phone.trim();
     if (!sourceUrls.length) { show("Add at least one approved-source page that supports this person's record.", "error"); return; }
     if (email && (!personForm.email_publication_confirmed || !personForm.email_source_url.trim())) {
-      show("Confirm that the source explicitly publishes this email and provide its exact page link. Do not infer or enrich email addresses.", "error");
+      show("Confirm that the source explicitly publishes this business/work email and provide its exact page link. Do not infer or enrich email addresses.", "error");
       return;
     }
+    if (phone && (!personForm.phone_publication_confirmed || !personForm.phone_source_url.trim())) {
+      show("Confirm that the source explicitly publishes this business/work phone and provide its exact page link.", "error");
+      return;
+    }
+    if (email && !sourceUrls.includes(personForm.email_source_url.trim())) { show("The exact email source page must also appear in source links.", "error"); return; }
+    if (phone && !sourceUrls.includes(personForm.phone_source_url.trim())) { show("The exact phone source page must also appear in source links.", "error"); return; }
     await perform(async () => {
       const res = await api.post("/api/admin/prospecting/people", {
         company_id: Number(personForm.company_id),
@@ -332,12 +399,15 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         email: email || null,
         email_source_url: email ? personForm.email_source_url.trim() : null,
         email_publication_confirmed: Boolean(email && personForm.email_publication_confirmed),
+        phone: phone || null,
+        phone_source_url: phone ? personForm.phone_source_url.trim() : null,
+        phone_publication_confirmed: Boolean(phone && personForm.phone_publication_confirmed),
         profile_url: personForm.profile_url.trim() || null,
         source_urls: sourceUrls,
         source_evidence: personForm.source_evidence.trim(),
       });
       await readResponse<any>(res, "Could not create this decision-maker record.");
-      setPersonForm((current) => ({ ...current, full_name: "", job_title: "", email: "", profile_url: "", source_urls: "", email_source_url: "", source_evidence: "", email_publication_confirmed: false }));
+      setPersonForm((current) => ({ ...current, full_name: "", job_title: "", email: "", phone: "", profile_url: "", source_urls: "", email_source_url: "", phone_source_url: "", source_evidence: "", email_publication_confirmed: false, phone_publication_confirmed: false }));
       show("Decision-maker record staged for human review.", "success");
     });
   };
@@ -357,12 +427,14 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
 
   return (
     <div className="space-y-6">
+      <ProspectingResearchPanel segments={segments} sources={sources} onUpdated={refreshWorkspace} />
+
       <Card className="border-blue-400/15 bg-blue-500/[0.035]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-blue-300">Planning layer · not a send action</p>
             <h2 className="mt-1 text-xl font-bold text-white">Campaign segments & ICPs</h2>
-            <p className="mt-1 max-w-3xl text-sm text-slate-400">All six reference segments are editable. SME founders and SMB service firms are priority 1. Pain points and examples are working hypotheses/archetypes—not validated market research or lead records.</p>
+            <p className="mt-1 max-w-3xl text-sm text-slate-400">Campaign segments are optional organizing aids—not search requirements. Search above supports any business category and location. Pain points and examples are working hypotheses, not verified prospect data.</p>
           </div>
           {loading && <span className="text-xs text-slate-500">Refreshing…</span>}
         </div>
@@ -406,8 +478,6 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         {!loading && !segments.length && <Empty>No campaign segments were returned. Apply the prospecting-segments migration first.</Empty>}
       </Card>
 
-      <ProspectingResearchPanel segments={segments} sources={sources} onUpdated={refreshWorkspace} />
-
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
           <h2 className="text-lg font-bold text-white">Company records</h2>
@@ -426,8 +496,12 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
               <Field label="Country code"><select disabled={sourceGate || busy} value={companyForm.country_code} onChange={(event) => setCompanyForm({ ...companyForm, country_code: event.target.value })} className={inputClass}><option value="NG">NG · Nigeria</option><option value="US">US · United States</option><option value="CA">CA · Canada</option><option value="GB">GB · United Kingdom</option></select></Field>
             </div>
             <Field label="Company description / evidence summary"><textarea rows={2} disabled={sourceGate || busy} value={companyForm.description} onChange={(event) => setCompanyForm({ ...companyForm, description: event.target.value })} className={inputClass} placeholder="Only facts present in the cited source." /></Field>
+            <Field label="Published business email (optional)"><input type="email" disabled={sourceGate || busy} value={companyForm.business_email} onChange={(event) => setCompanyForm({ ...companyForm, business_email: event.target.value, business_email_publication_confirmed: event.target.value.trim() === companyForm.business_email.trim() ? companyForm.business_email_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
+            {companyForm.business_email && <Confirm checked={companyForm.business_email_publication_confirmed} disabled={busy} onChange={(checked) => setCompanyForm({ ...companyForm, business_email_publication_confirmed: checked })}>I verified the exact source page below explicitly publishes this business email.</Confirm>}
+            <Field label="Published business phone (optional)"><input type="tel" maxLength={40} disabled={sourceGate || busy} value={companyForm.business_phone} onChange={(event) => setCompanyForm({ ...companyForm, business_phone: event.target.value, business_phone_publication_confirmed: event.target.value.trim() === companyForm.business_phone.trim() ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
+            {companyForm.business_phone && <Confirm checked={companyForm.business_phone_publication_confirmed} disabled={busy} onChange={(checked) => setCompanyForm({ ...companyForm, business_phone_publication_confirmed: checked })}>I verified the exact source page below explicitly publishes this business phone.</Confirm>}
             <Field label="Approved source"><select disabled={sourceGate || busy} value={sourceId} onChange={(event) => setSourceId(event.target.value)} className={inputClass}>{approvedSources.map((source) => <option key={source.id} value={source.id}>{source.label} · {source.hostname}</option>)}</select></Field>
-            <Field label="Exact source page URL"><input required type="url" disabled={sourceGate || busy} value={companyForm.source_url} onChange={(event) => setCompanyForm({ ...companyForm, source_url: event.target.value })} className={inputClass} placeholder="https://approved-source.example/company-page" /></Field>
+            <Field label="Exact source page URL"><input required type="url" disabled={sourceGate || busy} value={companyForm.source_url} onChange={(event) => setCompanyForm({ ...companyForm, source_url: event.target.value, business_email_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_email_publication_confirmed : false, business_phone_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="https://approved-source.example/company-page" /></Field>
             <Field label="What the source explicitly states (brief evidence note)"><textarea required minLength={10} maxLength={4000} rows={2} disabled={sourceGate || busy} value={companyForm.source_evidence} onChange={(event) => setCompanyForm({ ...companyForm, source_evidence: event.target.value })} className={inputClass} /></Field>
             <button disabled={sourceGate || busy} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}>Stage company for review</button>
           </form>
@@ -447,7 +521,12 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
             <Field label="Published email (leave blank if the source does not show it)"><input type="email" disabled={sourceGate || busy} value={personForm.email} onChange={(event) => setPersonForm({ ...personForm, email: event.target.value, email_publication_confirmed: event.target.value ? personForm.email_publication_confirmed : false })} className={inputClass} placeholder="No enrichment or inferred addresses" /></Field>
             {personForm.email && <>
               <Field label="Exact page URL displaying this email"><input required type="url" disabled={sourceGate || busy} value={personForm.email_source_url} onChange={(event) => setPersonForm({ ...personForm, email_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
-              <Confirm checked={personForm.email_publication_confirmed} disabled={busy} onChange={(checked) => setPersonForm({ ...personForm, email_publication_confirmed: checked })}>I verified that this exact source page explicitly publishes the email address.</Confirm>
+              <Confirm checked={personForm.email_publication_confirmed} disabled={busy} onChange={(checked) => setPersonForm({ ...personForm, email_publication_confirmed: checked })}>I verified that this exact source page explicitly publishes the business/work email.</Confirm>
+            </>}
+            <Field label="Published business/work phone (optional)"><input type="tel" maxLength={40} disabled={sourceGate || busy} value={personForm.phone} onChange={(event) => setPersonForm({ ...personForm, phone: event.target.value, phone_publication_confirmed: event.target.value ? personForm.phone_publication_confirmed : false })} className={inputClass} placeholder="Only if explicitly listed on an allowed source" /></Field>
+            {personForm.phone && <>
+              <Field label="Exact page URL displaying this work phone"><input required type="url" disabled={sourceGate || busy} value={personForm.phone_source_url} onChange={(event) => setPersonForm({ ...personForm, phone_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
+              <Confirm checked={personForm.phone_publication_confirmed} disabled={busy} onChange={(checked) => setPersonForm({ ...personForm, phone_publication_confirmed: checked })}>I verified that this exact source page explicitly publishes the business/work phone.</Confirm>
             </>}
             <Field label="Profile link (optional, HTTPS)"><input type="url" disabled={sourceGate || busy} value={personForm.profile_url} onChange={(event) => setPersonForm({ ...personForm, profile_url: event.target.value })} className={inputClass} /></Field>
             <Field label="Person source page URL(s) · one per line"><textarea required rows={2} disabled={sourceGate || busy} value={personForm.source_urls} onChange={(event) => setPersonForm({ ...personForm, source_urls: event.target.value })} className={inputClass} placeholder="https://approved-source.example/person-or-company-page" /></Field>
@@ -471,9 +550,12 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
               <article key={company.id} className="rounded-2xl border border-white/10 bg-slate-950/30 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{company.company_name}</h3><Badge variant={reviewVariant(company.review_status)}>{company.review_status}</Badge>{company.fit_status !== "pending" && <Badge variant={company.fit_status === "fit" ? "success" : "default"}>fit: {company.fit_status}</Badge>}{company.opted_out && <Badge variant="warning">suppressed</Badge>}</div>
+                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{company.company_name}</h3><Badge variant={reviewVariant(company.review_status)}>{company.review_status}</Badge>{company.source_type && <Badge variant="default">{company.source_type === "official_business_website" ? "Official business website" : "Public business directory"}</Badge>}{company.auto_staged && company.follow_up_status === "ready_for_manual_follow_up" && <Badge variant="accent">Ready for manual follow-up</Badge>}{company.fit_status !== "pending" && <Badge variant={company.fit_status === "fit" ? "success" : "default"}>fit: {company.fit_status}</Badge>}{company.opted_out && <Badge variant="warning">suppressed</Badge>}</div>
+                    {company.auto_staged && <p className="mt-1 text-[11px] text-amber-100">Staged automatically; not human-verified. Check the cited business/contact evidence before any manual follow-up.</p>}
                     <p className="mt-1 text-sm text-slate-300">{[company.industry, company.company_domain].filter(Boolean).join(" · ") || "Industry/domain not listed"}</p>
                     <p className="mt-1 text-xs text-slate-400">{[company.city, company.region, company.country_code].filter(Boolean).join(", ") || "Geography not listed"} · {company.segment_name || "No segment"} · {company.people_count} decision-maker(s)</p>
+                    {company.business_email && <p className="mt-2 text-xs text-slate-300">Published business inbox: <a href={`mailto:${company.business_email}`} className="text-blue-300">{company.business_email}</a>{company.business_email_source_url && <> · <a href={company.business_email_source_url} target="_blank" rel="noreferrer" className="text-blue-300">cited page ↗</a></>}</p>}
+                    {company.business_phone && <p className="mt-1 text-xs text-slate-300">Published business phone: <a href={`tel:${company.business_phone}`} className="text-blue-300">{company.business_phone}</a>{company.business_phone_source_url && <> · <a href={company.business_phone_source_url} target="_blank" rel="noreferrer" className="text-blue-300">cited page ↗</a></>}</p>}
                     {company.description && <p className="mt-2 max-w-4xl text-xs text-slate-400">{company.description}</p>}
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
                       {company.website_url && <a href={company.website_url} target="_blank" rel="noreferrer" className="text-blue-300">Company website ↗</a>}
@@ -498,13 +580,20 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
                     <Field label="Industry"><input value={companyDraft.industry} onChange={(event) => setCompanyDraft({ ...companyDraft, industry: event.target.value })} className={inputClass} /></Field>
                     <div className="grid grid-cols-3 gap-2"><Field label="City"><input value={companyDraft.city} onChange={(event) => setCompanyDraft({ ...companyDraft, city: event.target.value })} className={inputClass} /></Field><Field label="Region/state"><input value={companyDraft.region} onChange={(event) => setCompanyDraft({ ...companyDraft, region: event.target.value })} className={inputClass} /></Field><Field label="Country"><select value={companyDraft.country_code} onChange={(event) => setCompanyDraft({ ...companyDraft, country_code: event.target.value })} className={inputClass}><option value="NG">NG</option><option value="US">US</option><option value="CA">CA</option><option value="GB">GB</option></select></Field></div>
                     <div className="sm:col-span-2"><Field label="Description / source-supported summary"><textarea rows={2} value={companyDraft.description} onChange={(event) => setCompanyDraft({ ...companyDraft, description: event.target.value })} className={inputClass} /></Field></div>
+                    <div className="sm:col-span-2"><Field label="Company source page URL(s) · one per line"><textarea required rows={2} value={companyDraft.source_urls} onChange={(event) => setCompanyDraft({ ...companyDraft, source_urls: event.target.value })} className={inputClass} /></Field></div>
+                    <Field label="Published business email"><input type="email" value={companyDraft.business_email} onChange={(event) => setCompanyDraft({ ...companyDraft, business_email: event.target.value, business_email_publication_confirmed: false })} className={inputClass} /></Field>
+                    {companyDraft.business_email && <Field label="Exact business-email publication URL"><input type="url" value={companyDraft.business_email_source_url} onChange={(event) => setCompanyDraft({ ...companyDraft, business_email_source_url: event.target.value, business_email_publication_confirmed: false })} className={inputClass} /></Field>}
+                    {companyDraft.business_email && <div className="sm:col-span-2"><Confirm checked={companyDraft.business_email_publication_confirmed} onChange={(checked) => setCompanyDraft({ ...companyDraft, business_email_publication_confirmed: checked })}>I verified the exact cited source page explicitly publishes this business email.</Confirm></div>}
+                    <Field label="Published business phone"><input type="tel" maxLength={40} value={companyDraft.business_phone} onChange={(event) => setCompanyDraft({ ...companyDraft, business_phone: event.target.value, business_phone_publication_confirmed: false })} className={inputClass} /></Field>
+                    {companyDraft.business_phone && <Field label="Exact business-phone publication URL"><input type="url" value={companyDraft.business_phone_source_url} onChange={(event) => setCompanyDraft({ ...companyDraft, business_phone_source_url: event.target.value, business_phone_publication_confirmed: false })} className={inputClass} /></Field>}
+                    {companyDraft.business_phone && <div className="sm:col-span-2"><Confirm checked={companyDraft.business_phone_publication_confirmed} onChange={(checked) => setCompanyDraft({ ...companyDraft, business_phone_publication_confirmed: checked })}>I verified the exact cited source page explicitly publishes this business phone.</Confirm></div>}
                     <div className="sm:col-span-2"><Field label="Source evidence summary"><textarea required minLength={10} value={companyDraft.source_evidence} onChange={(event) => setCompanyDraft({ ...companyDraft, source_evidence: event.target.value })} className={inputClass} /></Field></div>
                     <Field label="Company review"><select value={companyDraft.review_status} onChange={(event) => setCompanyDraft({ ...companyDraft, review_status: event.target.value as Company["review_status"] })} className={inputClass}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></Field>
                     <Field label="Fit review"><select value={companyDraft.fit_status} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_status: event.target.value as Company["fit_status"] })} className={inputClass}><option value="pending">Pending</option><option value="fit">Fit</option><option value="not_fit">Not fit</option></select></Field>
                     <Field label="Fit score (0–100)"><input inputMode="numeric" value={companyDraft.fit_score} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_score: event.target.value })} className={inputClass} /></Field>
                     <Field label="Review note"><input required={companyDraft.review_status !== "pending" || companyDraft.opted_out} value={companyDraft.review_note} onChange={(event) => setCompanyDraft({ ...companyDraft, review_note: event.target.value })} className={inputClass} /></Field>
                     <div className="sm:col-span-2"><Field label="Fit rationale"><textarea rows={2} value={companyDraft.fit_notes} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_notes: event.target.value })} className={inputClass} /></Field></div>
-                    <div className="sm:col-span-2"><Confirm checked={companyDraft.opted_out} disabled={company.opted_out} onChange={(checked) => setCompanyDraft({ ...companyDraft, opted_out: checked })}>Mark company as opted out. Linked people and known emails will be suppressed locally; this cannot be reversed here.</Confirm></div>
+                    <div className="sm:col-span-2"><Confirm checked={companyDraft.opted_out} disabled={company.opted_out} onChange={(checked) => setCompanyDraft({ ...companyDraft, opted_out: checked })}>Mark company as opted out. Its published business contacts, linked people, and their known work channels will be suppressed locally; this cannot be reversed here.</Confirm></div>
                     <div className="sm:col-span-2 flex gap-2"><button disabled={busy} className={`${buttonClass} bg-emerald-600 text-white hover:bg-emerald-500`}>Save company review</button><button type="button" onClick={() => { setEditingCompanyId(null); setCompanyDraft(null); }} className={`${buttonClass} border border-white/10 text-slate-300`}>Cancel</button></div>
                   </form>
                 )}
