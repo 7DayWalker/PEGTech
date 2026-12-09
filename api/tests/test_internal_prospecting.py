@@ -106,7 +106,7 @@ def _csv_company_row(**overrides):
         "region": "Lagos",
         "country_code": "NG",
         "source_url": "https://example.com/directory/acme",
-        "source_evidence": "The approved source lists the company name and website.",
+        "source_evidence": "The public source lists the company name and website.",
         "segment_slug": "sme-founders",
         **overrides,
     }
@@ -124,7 +124,7 @@ def _csv_person_row(**overrides):
         "email_source_url": "https://example.com/directory/acme",
         "profile_url": "https://example.com/directory/acme/jane",
         "source_url": "https://example.com/directory/acme",
-        "source_evidence": "The approved page explicitly lists Jane and the email address.",
+        "source_evidence": "The public page explicitly lists Jane and the email address.",
         **overrides,
     }
 
@@ -904,8 +904,8 @@ def test_segments_are_staff_only_and_include_all_six_prioritized_icps(prospectin
     assert pilot["cities"] == ["Lagos", "Abuja", "Port Harcourt"]
 
 
-def test_company_record_requires_owner_approved_source_and_keeps_company_separate(prospecting_app):
-    client, _session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
+def test_company_record_accepts_safe_unregistered_source_and_keeps_company_separate(prospecting_app):
+    client, _session_factory, staff_headers, _owner_headers, staff_id, _owner_id = prospecting_app
     segment_id = next(row["id"] for row in client.get("/api/admin/prospecting/segments", headers=staff_headers).json() if row["slug"] == "sme-founders")
     payload = {
         "company_name": "Sample Services Ltd",
@@ -918,10 +918,6 @@ def test_company_record_requires_owner_approved_source_and_keeps_company_separat
         "source_urls": ["https://example.com/directory/sample-services"],
         "source_evidence": "The listing names the company and states it provides services in Lagos.",
     }
-    blocked = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
-    assert blocked.status_code == 409
-
-    source_id = _add_approved_source(client, owner_headers)
     created = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
     assert created.status_code == 201, created.text
     company = created.json()
@@ -947,14 +943,20 @@ def test_company_record_requires_owner_approved_source_and_keeps_company_separat
     duplicate = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=payload)
     assert duplicate.status_code == 409
 
-    wrong_source = {**payload, "company_name": "Another Services Ltd", "source_urls": ["https://other.example/directory/company"]}
-    assert client.post("/api/admin/prospecting/companies", headers=staff_headers, json=wrong_source).status_code == 409
+    other_public_page = {
+        **payload,
+        "company_name": "Another Services Ltd",
+        "website_url": "https://another-services.example",
+        "source_urls": ["https://other.example/directory/company"],
+    }
+    created_other = client.post("/api/admin/prospecting/companies", headers=staff_headers, json=other_public_page)
+    assert created_other.status_code == 201, created_other.text
 
     listed = client.get("/api/admin/prospecting/companies?segment_id=" + str(segment_id), headers=staff_headers)
     assert listed.status_code == 200
-    assert listed.json()["total"] == 1
-    assert listed.json()["items"][0]["source_urls"] == payload["source_urls"]
-    assert source_id > 0
+    assert listed.json()["total"] == 2
+    first_company = next(row for row in listed.json()["items"] if row["company_name"] == "Sample Services Ltd")
+    assert first_company["source_urls"] == payload["source_urls"]
 
 
 def test_company_business_channels_require_exact_publication_evidence_on_create_and_review(prospecting_app):
@@ -1191,13 +1193,14 @@ def test_person_email_requires_explicit_publication_evidence_and_company_link(pr
         "source_urls": ["https://example.com/company/cited/person"],
     })
     assert changed_email_without_attestation.status_code == 422
-    changed_email_wrong_host = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
+    changed_email_unregistered_host = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
         "email": "ada.new@cited-company.example",
         "email_source_url": "https://other.example/person",
         "email_publication_confirmed": True,
         "source_urls": ["https://other.example/person"],
     })
-    assert changed_email_wrong_host.status_code == 409
+    assert changed_email_unregistered_host.status_code == 200, changed_email_unregistered_host.text
+    assert changed_email_unregistered_host.json()["email_source_url"] == "https://other.example/person"
 
     reviewed = client.put(f"/api/admin/prospecting/people/{person['id']}/review", headers=staff_headers, json={
         "review_status": "approved",
@@ -1216,10 +1219,10 @@ def test_person_email_requires_explicit_publication_evidence_and_company_link(pr
     assert people["items"][0]["opted_out"] is True
     suppressions = client.get("/api/admin/prospecting/suppressions", headers=staff_headers).json()["items"]
     assert any(row["company_domain"] == "cited-company.example" for row in suppressions)
-    assert any(row["email"] == "ada@cited-company.example" for row in suppressions)
+    assert any(row["email"] == "ada.new@cited-company.example" for row in suppressions)
 
 
-def test_company_and_person_review_cannot_approve_after_source_is_paused(prospecting_app):
+def test_paused_source_blocks_new_evidence_and_company_approval(prospecting_app):
     client, _session_factory, staff_headers, owner_headers, *_ = prospecting_app
     source_id = _add_approved_source(client, owner_headers)
     company_response = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
@@ -1231,6 +1234,12 @@ def test_company_and_person_review_cannot_approve_after_source_is_paused(prospec
     company = company_response.json()
     paused = client.post(f"/api/admin/prospecting/sources/{source_id}/pause", headers=owner_headers, json={"note": "Re-review required before further use."})
     assert paused.status_code == 200
+    blocked_new_evidence = client.post("/api/admin/prospecting/companies", headers=staff_headers, json={
+        "company_name": "New paused-source company",
+        "source_urls": ["https://example.com/company/new-after-pause"],
+        "source_evidence": "A page from the paused host lists another public business.",
+    })
+    assert blocked_new_evidence.status_code == 409
     review = client.put(f"/api/admin/prospecting/companies/{company['id']}/review", headers=staff_headers, json={
         "review_status": "approved",
         "review_note": "Company data checked.",
@@ -1336,8 +1345,7 @@ def test_company_domain_suppression_blocks_people_and_qualification(prospecting_
 
 
 def test_csv_import_preview_is_atomic_provenance_checked_and_human_review_only(prospecting_app):
-    client, session_factory, staff_headers, owner_headers, staff_id, _owner_id = prospecting_app
-    _add_approved_source(client, owner_headers)
+    client, session_factory, staff_headers, _owner_headers, staff_id, _owner_id = prospecting_app
     # A person row may precede the company row in the file; the importer plans
     # companies first, but does not create a company from a person's text alone.
     raw_csv = _prospecting_csv(_csv_person_row(), _csv_company_row())
@@ -1364,7 +1372,7 @@ def test_csv_import_preview_is_atomic_provenance_checked_and_human_review_only(p
         assert db.query(models.ProspectCompany).count() == 0
         assert db.query(models.Prospect).count() == 0
 
-    changed_csv = raw_csv.replace(b"The approved", b"The approved ", 1)
+    changed_csv = raw_csv.replace(b"The public source", b"The public source ", 1)
     changed = client.post(
         "/api/admin/prospecting/imports/commit",
         headers=staff_headers,
@@ -1451,19 +1459,18 @@ def test_csv_import_deduplicates_company_rows_and_links_people_without_domain(pr
         assert person_record.email is None
 
 
-def test_csv_import_rejects_unapproved_sources_bad_email_attestation_and_orphan_people(prospecting_app):
-    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
-    _add_approved_source(client, owner_headers)
+def test_csv_import_accepts_safe_unregistered_sources_but_checks_attestation_and_company_links(prospecting_app):
+    client, session_factory, staff_headers, *_ = prospecting_app
 
-    unapproved = _prospecting_csv(_csv_company_row(source_url="https://other.example/listing"))
+    flexible_source = _prospecting_csv(_csv_company_row(source_url="https://other.example/listing"))
     response = client.post(
         "/api/admin/prospecting/imports/preview", headers=staff_headers,
-        files={"file": ("unapproved.csv", unapproved, "text/csv")},
+        files={"file": ("flexible-source.csv", flexible_source, "text/csv")},
     )
     assert response.status_code == 200
-    assert response.json()["error_count"] == 1
-    assert response.json()["preview_token"] is None
-    assert response.json()["rows"][0]["status"] == "error"
+    assert response.json()["error_count"] == 0
+    assert response.json()["preview_token"] is not None
+    assert response.json()["rows"][0]["status"] == "ready"
 
     bad_attestation = _prospecting_csv(_csv_company_row(), _csv_person_row(email_publication_confirmed="false"))
     response = client.post(
@@ -1557,6 +1564,152 @@ def test_business_discovery_returns_fit_reason_for_approved_catalog_results(pros
     assert result["fit_reason"] == "The page identifies a barbershop serving Lagos."
     assert result["queued_for_inspection"] is True
     assert response.json()["queued_page_count"] == 1
+
+
+def test_flexible_business_discovery_uses_public_results_without_manual_host_approval(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, session_factory, staff_headers, *_ = prospecting_app
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_business_queries", lambda **_kwargs: (["Lagos barbershops"], False))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Northside Barbers",
+            url="https://northside.example/contact",
+            domain="northside.example",
+            snippet="A barbershop serving customers in Lagos.",
+        ),
+    ])
+    monkeypatch.setattr(
+        prospecting,
+        "score_business_results",
+        lambda **_kwargs: ({1: {"fit_score": 77, "fit_reason": "The result describes a Lagos barbershop."}}, {1}, True),
+    )
+
+    response = client.post("/api/admin/prospecting/businesses/discover", headers=staff_headers, json={
+        "business_type": "barbershops",
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "max_results": 6,
+    })
+    assert response.status_code == 202, response.text
+    data = response.json()
+    assert data["source_mode"] == "flexible"
+    assert data["approved_catalog_result_count"] == 0
+    assert data["eligible_result_count"] == 1
+    assert data["unapproved_source_result_count"] == 1
+    assert data["queued_page_count"] == 1
+    assert data["results"][0]["source_status"] == "auto_discovered"
+    assert data["results"][0]["queued_for_inspection"] is True
+    monkeypatch.setattr(prospecting, "load_robots", lambda _origin: _robots_allow_all())
+    monkeypatch.setattr(prospecting, "wait_between_requests", lambda _delay: None)
+    monkeypatch.setattr(prospecting, "_record_request_attempt", _record_attempt)
+    page_html = b"""<!doctype html><html><head><title>Northside Barbers</title>
+    <script type=\"application/ld+json\">{"@context":"https://schema.org","@type":"Barbershop","name":"Northside Barbers","url":"https://northside.example/contact","description":"A barbershop serving Lagos customers."}</script>
+    </head><body></body></html>"""
+    monkeypatch.setattr(prospecting, "fetch_https", lambda *_args, **_kwargs: FetchResponse(
+        status=200,
+        headers={"content-type": "text/html; charset=utf-8"},
+        body=page_html,
+    ))
+    assert prospecting.process_next_discovery_run() is True
+    run_data = client.get(f"/api/admin/prospecting/runs/{data['runs'][0]['id']}", headers=staff_headers).json()
+    assert run_data["status"] == "complete"
+    assert run_data["pages_fetched"] == 1
+    assert run_data["companies_staged"] == 1
+    with session_factory() as db:
+        source = db.query(models.ProspectingSource).filter_by(hostname="northside.example").one()
+        run = db.query(models.ProspectingDiscoveryRun).one()
+        company = db.query(models.ProspectCompany).one()
+        assert source.status == "auto_discovered"
+        assert source.approved_by_id is None
+        assert source.use_permitted is False
+        assert run.search_context["source_mode"] == "flexible"
+        assert company.review_status == "pending"
+        assert company.source_urls == ["https://northside.example/contact"]
+
+
+def test_approved_only_business_discovery_keeps_host_allowlist_optional_mode(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, session_factory, staff_headers, *_ = prospecting_app
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_business_queries", lambda **_kwargs: (["Lagos barbershops"], False))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Northside Barbers",
+            url="https://northside.example/contact",
+            domain="northside.example",
+            snippet="A barbershop serving customers in Lagos.",
+        ),
+    ])
+    monkeypatch.setattr(prospecting, "score_business_results", lambda **_kwargs: ({}, set(), False))
+
+    response = client.post("/api/admin/prospecting/businesses/discover", headers=staff_headers, json={
+        "business_type": "barbershops",
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "source_mode": "approved_only",
+        "max_results": 6,
+    })
+    assert response.status_code == 202, response.text
+    data = response.json()
+    assert data["source_mode"] == "approved_only"
+    assert data["eligible_result_count"] == 0
+    assert data["unapproved_source_result_count"] == 1
+    assert data["queued_page_count"] == 0
+    with session_factory() as db:
+        assert db.query(models.ProspectingSource).count() == 0
+        assert db.query(models.ProspectingDiscoveryRun).count() == 0
+
+
+def test_flexible_discovery_still_blocks_an_explicitly_paused_source_class(prospecting_app, monkeypatch):
+    from app.prospecting_web_search import SearchResult
+
+    client, session_factory, staff_headers, owner_headers, *_ = prospecting_app
+    _approve_source_policy(client, owner_headers, "public_business_directory")
+    paused = client.post(
+        "/api/admin/prospecting/source-policies/public_business_directory/pause",
+        headers=owner_headers,
+        json={"note": "Explicitly paused pending a source-class policy review."},
+    )
+    assert paused.status_code == 200, paused.text
+
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PEGTECH_PROSPECTING_CRAWL_ENABLED", True)
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setattr(prospecting, "PROSPECTING_SEARCH_API_KEY", "unit-test-key")
+    monkeypatch.setattr(prospecting, "plan_business_queries", lambda **_kwargs: (["Lagos barbershops"], False))
+    monkeypatch.setattr(prospecting, "search_company_web", lambda *_args: [
+        SearchResult(
+            title="Lagos Business Directory",
+            url="https://directory.example/barbershops",
+            domain="directory.example",
+            snippet="Public directory listings of barbershops serving Lagos.",
+        ),
+    ])
+    monkeypatch.setattr(prospecting, "score_business_results", lambda **_kwargs: ({}, set(), False))
+
+    response = client.post("/api/admin/prospecting/businesses/discover", headers=staff_headers, json={
+        "business_type": "barbershops",
+        "market": "Lagos, Nigeria",
+        "country_code": "NG",
+        "max_results": 6,
+    })
+    assert response.status_code == 202, response.text
+    data = response.json()
+    assert data["source_mode"] == "flexible"
+    assert data["queued_page_count"] == 0
+    assert data["unsafe_or_blocked_url_count"] == 1
+    with session_factory() as db:
+        assert db.query(models.ProspectingSource).filter_by(hostname="directory.example").count() == 0
+        assert db.query(models.ProspectingDiscoveryRun).count() == 0
 
 
 def test_web_search_is_staff_only_opt_in_and_results_are_transient(prospecting_app, monkeypatch):

@@ -25,6 +25,7 @@ type SourceOption = {
   status: string;
   use_permitted: boolean;
 };
+type SourceMode = "flexible" | "approved_only";
 type DiscoveryResult = {
   result_index: number;
   title: string;
@@ -33,6 +34,7 @@ type DiscoveryResult = {
   snippet: string;
   source_type: string;
   source_label: string;
+  source_status: string;
   fit_score?: number | null;
   fit_reason?: string | null;
   suggested_for_inspection: boolean;
@@ -57,10 +59,12 @@ type DiscoveryResponse = {
   country_code: string;
   service_need?: string | null;
   provider: string;
+  source_mode: SourceMode;
   queries: string[];
   results_scored_by_ai: boolean;
   results: DiscoveryResult[];
   approved_catalog_result_count: number;
+  eligible_result_count: number;
   unapproved_source_result_count: number;
   unsafe_or_blocked_url_count: number;
   candidate_page_count: number;
@@ -90,7 +94,7 @@ async function readResponse<T>(res: Response, fallback: string): Promise<T> {
 }
 
 function sourceTypeLabel(value: string): string {
-  return value === "official_business_website" ? "Official business website" : "Public business directory";
+  return value === "official_business_website" ? "Likely business website" : "Likely public business directory";
 }
 
 export function ProspectingResearchPanel({
@@ -123,8 +127,10 @@ export function ProspectingResearchPanel({
     return () => { cancelled = true; };
   }, [show]);
 
+  const [sourceMode, setSourceMode] = useState<SourceMode>("flexible");
   const canSearch = Boolean(
-    status?.web_search_ready && status.crawl_enabled && approvedSources.length > 0 &&
+    status?.web_search_ready && status.crawl_enabled &&
+    (sourceMode === "flexible" || approvedSources.length > 0) &&
     businessType.trim().length >= 2 && market.trim().length >= 2 && /^[A-Za-z]{2}$/.test(countryCode.trim()),
   );
 
@@ -144,18 +150,19 @@ export function ProspectingResearchPanel({
         service_need: serviceNeed.trim() || null,
         segment_id: segmentId ? Number(segmentId) : null,
         max_results: 8,
+        source_mode: sourceMode,
       });
       const data = await readResponse<DiscoveryResponse>(res, "Could not search for businesses.");
       setResponse(data);
       onUpdated?.();
       if (!data.queued_page_count) {
-        if (!data.approved_catalog_result_count) {
-          show("Search returned no citations from the owner-approved source catalog. No page was inspected.", "info");
+        if (!data.eligible_result_count) {
+          show(sourceMode === "approved_only" ? "No results matched the approved-source catalog." : "No safe public search results were available to inspect.", "info");
         } else {
-          show("No page was queued. Check relevance suggestions, source run limits, and crawl status.", "info");
+          show("No page was queued. Check relevance suggestions, per-host request limits, and crawler status.", "info");
         }
       } else {
-        show(`${data.queued_page_count} approved-source page(s) queued for bounded inspection.`, "success");
+        show(`${data.queued_page_count} page(s) queued in ${sourceMode === "flexible" ? "flexible" : "approved-only"} mode.`, "success");
       }
     } catch (error) {
       show(error instanceof Error ? error.message : "Business discovery failed.", "error");
@@ -174,20 +181,20 @@ export function ProspectingResearchPanel({
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">PEGTech lead workflow</p>
           <h2 className="mt-1 text-xl font-bold text-white">Find businesses & stage useful contacts</h2>
-          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search any business category by location. An ICP is optional. PEGTech checks only exact-host sources in the owner/DPO-approved catalog, then extracts explicitly published business inboxes, phones, and named work contacts when present.</p>
+          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search any business category by location. Flexible mode can inspect safe public search-result pages without prior host approval; approved-only mode uses the exact-host catalog. Staff still verify evidence before manual follow-up.</p>
         </div>
         <Badge variant={status?.web_search_ready && status.crawl_enabled ? "success" : "warning"}>
           {status?.web_search_ready && status.crawl_enabled ? `Search ready · ${status.web_search_provider}` : "Search / inspection needs setup"}
         </Badge>
       </div>
 
-      {(!status?.web_search_ready || !status?.crawl_enabled || approvedSources.length === 0) && (
+      {(!status?.web_search_ready || !status?.crawl_enabled || (sourceMode === "approved_only" && approvedSources.length === 0)) && (
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3 text-xs text-amber-100">
           <ShieldAlert size={15} className="mt-0.5 shrink-0" />
           <div>
-            {!status?.web_search_ready && <p><strong>Web search is fail-closed.</strong> {status?.web_search_disabled_reason || "A supported server-side provider and its approved terms/data-flow review are required."} API keys stay in server-side secrets, never browser code or chat.</p>}
-            {!status?.crawl_enabled && <p className="mt-1"><strong>Page inspection is off.</strong> {status?.crawl_disabled_reason || "The bounded, robots-aware crawler must be enabled before results can be staged."}</p>}
-            {approvedSources.length === 0 && <p className="mt-1"><strong>No exact-host sources are approved.</strong> Register directory providers or official business websites in the owner/DPO source catalog first. Public visibility alone is not permission.</p>}
+            {!status?.web_search_ready && <p><strong>Web search needs setup.</strong> {status?.web_search_disabled_reason || "Configure a supported search provider and server-side key."} API keys stay in server-side secrets, never browser code or chat.</p>}
+            {!status?.crawl_enabled && <p className="mt-1"><strong>Page inspection is off.</strong> {status?.crawl_disabled_reason || "Enable the bounded, robots-aware crawler to inspect results."}</p>}
+            {sourceMode === "approved_only" && approvedSources.length === 0 && <p className="mt-1"><strong>No exact-host sources are approved.</strong> Switch to Flexible mode or add an approved source.</p>}
           </div>
         </div>
       )}
@@ -216,6 +223,13 @@ export function ProspectingResearchPanel({
             {activeSegments.map((segment) => <option key={segment.id} value={segment.id}>{segment.name} · Priority {segment.priority_rank}</option>)}
           </select>
         </label>
+        <label className="block lg:col-span-2">
+          <span className="mb-1 block text-xs font-medium text-slate-300">Source mode</span>
+          <select value={sourceMode} onChange={(event) => setSourceMode(event.target.value as SourceMode)} className={inputClass}>
+            <option value="flexible">Flexible · safe public search results</option>
+            <option value="approved_only">Approved sources only</option>
+          </select>
+        </label>
         <div className="flex items-end lg:col-span-1">
           <button disabled={loading || !canSearch} className={`${buttonClass} w-full bg-emerald-600 text-white hover:bg-emerald-500`}>
             {loading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
@@ -224,25 +238,26 @@ export function ProspectingResearchPanel({
         </div>
       </form>
 
-      <p className="mt-3 text-xs leading-5 text-slate-500">Discovery, permitted page inspection, structured extraction, deduplication, suppression checks and staging run after this staff-triggered search. No unattended schedule is enabled. Records are not human-verified; staff must open the cited source and check the business/contact evidence before any manual follow-up. No email, phone call, message, or meeting is sent or scheduled.</p>
+      <p className="mt-3 text-xs leading-5 text-slate-500">A staff-triggered search queues bounded HTTPS page inspection, structured extraction, deduplication, suppression checks and pending records. Flexible mode does not require prior host approval; strict mode limits inspection to approved hosts. No unattended schedule is enabled. Staff must check cited business/contact evidence before manual follow-up. No email, phone call, message, or meeting is sent or scheduled.</p>
 
       {response && (
         <section className="mt-5 border-t border-white/10 pt-4">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="default">{response.business_type} · {response.market}, {response.country_code}</Badge>
-            <Badge variant="default">{response.approved_catalog_result_count} catalog citation(s)</Badge>
+            <Badge variant="default">{response.eligible_result_count} eligible result(s)</Badge>
+            <Badge variant="accent">{response.source_mode === "flexible" ? "Flexible mode" : "Approved-only mode"}</Badge>
             <Badge variant={response.queued_page_count ? "success" : "warning"}>{response.queued_page_count} page(s) queued</Badge>
             {response.results_scored_by_ai && <Badge variant="accent"><Sparkles size={11} className="mr-1 inline" />AI suggestions only</Badge>}
           </div>
           <p className="mt-2 text-xs text-slate-500">Search terms: {response.queries.join(" · ")}</p>
           {(response.unapproved_source_result_count > 0 || response.unsafe_or_blocked_url_count > 0 || response.skipped_busy_source_count > 0 || response.skipped_source_cooldown_count > 0) && (
-            <p className="mt-2 text-xs text-amber-100">Not queued: {response.unapproved_source_result_count} citation(s) from unapproved hosts; {response.unsafe_or_blocked_url_count} blocked URLs; {response.skipped_busy_source_count} busy source(s); {response.skipped_source_cooldown_count} source cooldown(s).</p>
+            <p className="mt-2 text-xs text-amber-100">{response.source_mode === "approved_only" ? `Not queued from unapproved hosts: ${response.unapproved_source_result_count}. ` : `Flexible-mode results from non-approved hosts: ${response.unapproved_source_result_count}. `}Blocked URLs: {response.unsafe_or_blocked_url_count}; busy sources: {response.skipped_busy_source_count}; source cooldowns: {response.skipped_source_cooldown_count}.</p>
           )}
 
           {response.runs.length > 0 && (
             <div className="mt-3 grid gap-2 md:grid-cols-2">
               {response.runs.map((run) => <div key={run.id} className="rounded-xl border border-white/10 bg-slate-950/40 p-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-slate-200">Run #{run.id} · {run.source_label || "Approved source"}</strong><Badge variant={run.status === "queued" || run.status === "running" ? "accent" : "default"}>{run.status}</Badge></div>
+                <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-slate-200">Run #{run.id} · {run.source_label || "Source host"}</strong><Badge variant={run.status === "queued" || run.status === "running" ? "accent" : "default"}>{run.status}</Badge></div>
                 <p className="mt-1 text-slate-400">{run.pages_requested} page(s) requested · {run.companies_staged} new business(es) staged · {run.prospects_staged} named contact(s) staged</p>
               </div>)}
             </div>
@@ -256,6 +271,7 @@ export function ProspectingResearchPanel({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="default">{sourceTypeLabel(result.source_type)}</Badge>
+                        <Badge variant={result.source_status === "approved" ? "success" : "warning"}>{result.source_status === "approved" ? "Approved host" : result.source_status === "auto_discovered" ? "Auto-discovered host" : "Pending host · flexible mode"}</Badge>
                         {result.fit_score != null && <Badge variant="accent">AI score suggestion {result.fit_score}/100</Badge>}
                         <span className="text-xs text-slate-500">{result.source_label} · {result.domain}</span>
                       </div>
@@ -271,7 +287,7 @@ export function ProspectingResearchPanel({
               ))}
             </div>
           ) : (
-            <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-sm text-slate-500">No citations on an approved exact-host source matched this search.</p>
+            <p className="mt-3 rounded-xl border border-dashed border-white/10 p-4 text-sm text-slate-500">No eligible safe public results matched this search.</p>
           )}
           <p className="mt-3 text-xs leading-5 text-slate-400">{response.notice}</p>
           <p className="mt-2 flex items-center gap-2 text-[11px] text-slate-500"><ShieldAlert size={12} /> Ready for manual follow-up means staged only. It does not mean a staff member verified the source or contact details.</p>

@@ -1,9 +1,11 @@
-"""Opt-in company discovery via a web-search API (no result-page crawling).
+"""Staff-triggered business discovery via a web-search API.
 
-Search calls are staff-triggered and use only ICP/market/company terms. The
-provider key stays server-side. Result cards are returned to the current UI
-request and are not persisted here; turning a card into a PEGTech company
-record requires staff verification and an owner-approved source host.
+Search calls use only business-category, market, and service-need terms. The
+provider key stays server-side. Search result cards are returned to the current
+UI request; the prospecting route may queue safe public HTTPS pages for bounded
+inspection in flexible mode without prior host approval, or restrict them to
+the approved-host catalog. Extracted records stay pending for human evidence
+review; this module itself does not crawl, persist, or contact prospects.
 """
 from __future__ import annotations
 

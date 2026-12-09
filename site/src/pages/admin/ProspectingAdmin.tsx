@@ -28,7 +28,7 @@ import { GlowBackground } from "../../components/GlowBackground";
 import { ProspectingCampaignWorkspace } from "./ProspectingCampaignWorkspace";
 import { ProspectingActivityPanel } from "./ProspectingActivityPanel";
 
-type SourceStatus = "pending" | "approved" | "paused" | "rejected";
+type SourceStatus = "pending" | "approved" | "paused" | "rejected" | "auto_discovered";
 type SourceType = "public_business_directory" | "official_business_website";
 type SourcePolicy = {
   id: number | null;
@@ -167,6 +167,7 @@ type AppStatus = {
   provider: string;
   source_count: number;
   approved_source_count: number;
+  auto_discovered_source_count: number;
   pending_source_count: number;
   prospect_count: number;
   pending_review_count: number;
@@ -225,6 +226,7 @@ async function readResponse<T>(res: Response, fallback: string): Promise<T> {
 
 function sourceStatusClass(status: SourceStatus) {
   if (status === "approved") return "success" as const;
+  if (status === "auto_discovered") return "accent" as const;
   if (status === "pending") return "warning" as const;
   return "default" as const;
 }
@@ -635,7 +637,7 @@ export function ProspectingAdmin() {
     }
     const evidenceUrls = prospectDraft.source_urls.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
     if (!evidenceUrls.length) {
-      show("Keep at least one approved source link on the person record.", "error");
+      show("Keep at least one public source link on the person record.", "error");
       return;
     }
     if (prospectDraft.email.trim() && !evidenceUrls.includes(prospectDraft.email_source_url.trim())) {
@@ -723,7 +725,7 @@ export function ProspectingAdmin() {
             <div><Badge variant="accent" className="mb-3">PEGTech internal use only</Badge></div>
             <h1 className="text-3xl font-bold text-white">AI Lead Research</h1>
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              Search any business category by location; an ICP is optional. PEGTech automates permitted discovery, page inspection, extraction, suppression checks, and staging from approved sources. Staff verify cited evidence before manual follow-up; nothing is sent or scheduled.
+              Search any business category by location; an ICP is optional. Flexible mode inspects safe public search-result pages without pre-approving each host; approved-only mode remains optional. Results are staged for human evidence review before any manual follow-up; nothing is sent or scheduled.
             </p>
           </div>
           <button onClick={() => void load()} disabled={busy} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}>
@@ -735,10 +737,10 @@ export function ProspectingAdmin() {
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 shrink-0 text-amber-300" size={19} />
             <div className="text-sm text-slate-200">
-              <p className="font-semibold text-amber-100">{approvedSources.length ? `${approvedSources.length} source(s) are owner-approved for the recorded limited use; public visibility alone is not permission.` : "No sources are pre-approved. Public visibility is not permission."}</p>
-              <p className="mt-1 text-slate-300">The staff-triggered search inspects only citations on exact-host sources in the owner/DPO-approved catalog. Page fetching remains bounded, HTTPS-only, network-safe and robots-aware. Source type and evidence citations stay visible on staged records.</p>
+              <p className="font-semibold text-amber-100">{approvedSources.length ? `${approvedSources.length} host(s) are available for approved-only mode.` : "Flexible prospecting does not require you to pre-approve each host."}</p>
+              <p className="mt-1 text-slate-300">Choose Flexible mode for public search-result hosts or Approved-only mode for the exact-host catalog. Page fetching remains bounded, HTTPS-only, network-safe and robots-aware; hosts used in flexible mode are labeled as auto-discovered, not owner-approved.</p>
               <p className="mt-2 text-xs text-amber-100">Named business/work contacts are staged only when explicitly present on a cited allowed page. Search/AI relevance is not verification. Staff must review the business and contact evidence before reaching out; outreach, sending, and scheduling remain manual.</p>
-              <p className="mt-2 text-xs text-slate-400">Search-provider keys stay server-side. Keep each provider's terms, privacy/data-flow review, rate limits and pricing covered by the approved policy; additional vendors need their own adapter.</p>
+              <p className="mt-2 text-xs text-slate-400">Search-provider keys stay server-side. Follow each provider's terms, privacy/data-flow requirements, rate limits and pricing; additional vendors need their own adapter.</p>
             </div>
           </div>
         </Card>
@@ -746,7 +748,7 @@ export function ProspectingAdmin() {
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-8">
           <Metric label="AI web search" value={status?.web_search_ready ? "Ready" : status?.web_search_enabled ? "Setup required" : "Off by default"} icon={<Search size={16} />} good={Boolean(status?.web_search_ready)} />
           <Metric label="Page fetcher" value={status?.crawl_enabled ? "Enabled" : "Off by default"} icon={<Globe size={16} />} good={Boolean(status?.crawl_enabled)} />
-          <Metric label="Approved sources" value={`${status?.approved_source_count ?? 0} / ${status?.source_count ?? 0}`} icon={<ShieldCheck size={16} />} good={Boolean(status?.approved_source_count)} />
+          <Metric label="Approved · auto-discovered hosts" value={`${status?.approved_source_count ?? 0} · ${status?.auto_discovered_source_count ?? 0}`} icon={<ShieldCheck size={16} />} good={Boolean((status?.approved_source_count ?? 0) + (status?.auto_discovered_source_count ?? 0))} />
           <Metric label="Companies awaiting review" value={String(status?.company_pending_review_count ?? 0)} icon={<Users size={16} />} />
           <Metric label="People awaiting review" value={String(status?.pending_review_count ?? 0)} icon={<Users size={16} />} />
           <Metric label="Local suppressions" value={String(status?.suppression_count ?? 0)} icon={<Ban size={16} />} />
@@ -770,13 +772,13 @@ export function ProspectingAdmin() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-white">Bulk import from CSV</h2>
-              <p className="mt-1 max-w-3xl text-sm text-slate-400">Preview first, then import approved-source records as pending. The CSV is not saved as an uploaded file, and this workflow never sends messages.</p>
+              <p className="mt-1 max-w-3xl text-sm text-slate-400">Preview first, then import source-cited records as pending. Hosts do not need prior registration; unsafe URLs and explicitly paused or rejected hosts remain blocked. The CSV is not saved as an uploaded file, and this workflow never sends messages.</p>
             </div>
             <button type="button" onClick={() => void downloadImportTemplate()} disabled={busy} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}>
               <Download size={15} /> Download template
             </button>
           </div>
-          {!approvedSources.length && <p className="mt-4 rounded-xl border border-amber-400/20 bg-amber-500/[0.05] p-3 text-xs text-amber-100">An owner-approved source is required for every row before an import can pass validation.</p>}
+          <p className="mt-4 rounded-xl border border-blue-400/15 bg-blue-500/[0.035] p-3 text-xs text-slate-300">Citations must be public HTTPS pages with evidence notes. They are not fetched during import and do not need to be added to the optional approved-host catalog first.</p>
           <p className="mt-3 text-xs leading-5 text-slate-400">
             Required columns: <code>record_type</code>, <code>source_url</code>, <code>source_evidence</code>. Company rows require <code>company_name</code>; person rows require <code>person_name</code> and must match a company row in this file or an existing company record. A person's company-name text alone will not create a company. Any email requires <code>email_source_url</code> to equal that row's source URL and <code>email_publication_confirmed=true</code> only when the page explicitly publishes the address. Maximum 250 rows / 1 MB.
           </p>
@@ -820,7 +822,7 @@ export function ProspectingAdmin() {
                   ))}
                 </ul>
               )}
-              <p className="mt-3 text-[11px] text-slate-500">The preview is bound to this exact file and your staff session. Source approval and suppression checks run again at commit time.</p>
+              <p className="mt-3 text-[11px] text-slate-500">The preview is bound to this exact file and your staff session. Citation safety, explicit source blocks and suppression checks run again at commit time.</p>
             </div>
           )}
         </Card>
@@ -828,8 +830,8 @@ export function ProspectingAdmin() {
         <Card className="border-indigo-400/20 bg-indigo-500/[0.035]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">Owner/DPO source-class catalog</h2>
-              <p className="mt-1 max-w-3xl text-sm text-slate-400">Approve source classes and their terms/privacy review once. Each directory provider or official business website host still needs exact-host registration and owner review; only catalog-approved sources can be fetched.</p>
+              <h2 className="text-lg font-bold text-white">Optional approved-source catalog</h2>
+              <p className="mt-1 max-w-3xl text-sm text-slate-400">Use this catalog when you want strict approved-only searches or explicit manual page fetches. It is not required for Flexible business discovery; auto-discovered hosts are labeled separately and remain available for review.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               {sourcePolicies.map((policy) => <Badge key={policy.source_type} variant={sourceStatusClass(policy.status)}>{policy.source_type === "public_business_directory" ? "Directories" : "Official business sites"}: {policy.status}</Badge>)}
@@ -923,12 +925,12 @@ export function ProspectingAdmin() {
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">Registered sources</h2>
-              <p className="mt-1 text-sm text-slate-400">Only owner-approved records can be used for fetches. Recheck terms and pause sources if permission changes.</p>
+              <h2 className="text-lg font-bold text-white">Tracked public hosts</h2>
+              <p className="mt-1 text-sm text-slate-400">Approved records power strict mode; auto-discovered or pending records can be used in Flexible mode unless explicitly paused or rejected.</p>
             </div>
             <Badge variant="default">{sources.length} source{sources.length === 1 ? "" : "s"}</Badge>
           </div>
-          {sources.length === 0 ? <Empty>No websites or directories have been selected yet.</Empty> : (
+          {sources.length === 0 ? <Empty>No hosts have been discovered by Flexible search or added to the optional catalog yet.</Empty> : (
             <div className="mt-4 space-y-3">
               {sources.map((source) => (
                 <div key={source.id} className="rounded-2xl border border-white/10 bg-slate-950/30 p-4">
@@ -1029,7 +1031,7 @@ export function ProspectingAdmin() {
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-white">Decision-maker review</h2>
-              <p className="mt-1 text-sm text-slate-400">People are separate from company records. A business/work email or phone stays only when its exact approved-source page explicitly publishes it. Ready-for-manual-follow-up is not verification.</p>
+              <p className="mt-1 text-sm text-slate-400">People are separate from company records. A business/work email or phone stays only when its exact cited public page explicitly publishes it. Ready-for-manual-follow-up is not verification.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <div className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" /><input value={prospectQuery} onChange={(event) => setProspectQuery(event.target.value)} className={`${inputClass} min-w-[210px] pl-9`} placeholder="Search people or companies" /></div>

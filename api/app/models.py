@@ -688,10 +688,10 @@ class MeetingInvite(Base):
 
 
 # ---------------------------------------------------------------------------
-# PEGTech-owned public-web prospecting (internal use only; no vendor API)
+# PEGTech-owned public-web prospecting (internal only; no lead-list vendor)
 # ---------------------------------------------------------------------------
 class ProspectingSourcePolicy(Base):
-    """Owner/DPO approval for a source class; directory providers remain individually catalogued."""
+    """Optional owner/DPO approval record; explicit class pauses also block flexible discovery."""
     __tablename__ = "prospecting_source_policies"
     __table_args__ = (UniqueConstraint("source_type", name="uq_prospecting_source_policies_type"),)
 
@@ -715,7 +715,7 @@ class ProspectingSourcePolicy(Base):
 
 
 class ProspectingSourcePolicyReview(Base):
-    """Append-only approval history for a source-class policy."""
+    """Append-only approval and pause history for a source-class policy."""
     __tablename__ = "prospecting_source_policy_reviews"
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
@@ -730,7 +730,7 @@ class ProspectingSourcePolicyReview(Base):
 
 
 class ProspectingSource(Base):
-    """A public source from the owner-reviewed source catalog."""
+    """A public host tracked for approved-only use or flexible auto-discovery."""
     __tablename__ = "prospecting_sources"
     __table_args__ = (UniqueConstraint("hostname", name="uq_prospecting_sources_hostname"),)
 

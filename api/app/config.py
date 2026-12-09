@@ -153,8 +153,9 @@ def _enabled_flag(name: str) -> bool:
 
 
 PEGTECH_PROSPECTING_CRAWL_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_CRAWL_ENABLED")
-# General business discovery uses a search API only; it never fetches result
-# pages. Keep disabled until the owner/DPO and provider terms are reviewed.
+# Enables staff-triggered business searches; business discovery may queue safe
+# public result pages for the separately gated, bounded crawler. Keep disabled
+# until the owner/DPO and provider terms/data flow are reviewed.
 PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED")
 # Selects the provider-specific API adapter; the generic key must belong to it.
 PROSPECTING_SEARCH_PROVIDER = os.getenv("PEGTECH_PROSPECTING_SEARCH_PROVIDER", "perplexity").strip().lower()

@@ -1,5 +1,5 @@
 /** Campaign/ICP, company and decision-maker workspace for PEGTech staff. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Badge } from "../../components/Badge";
 import { Card } from "../../components/Card";
@@ -183,7 +183,6 @@ function companyDraftFrom(item: Company): CompanyDraft {
 
 export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: SourceOption[]; onUpdated?: () => void }) {
   const { show } = useToast();
-  const approvedSources = useMemo(() => sources.filter((source) => source.status === "approved" && source.use_permitted), [sources]);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
@@ -195,7 +194,6 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
   const [editingCompanyId, setEditingCompanyId] = useState<number | null>(null);
   const [companyDraft, setCompanyDraft] = useState<CompanyDraft | null>(null);
   const [activityCompanyId, setActivityCompanyId] = useState<number | null>(null);
-  const [sourceId, setSourceId] = useState("");
   const [companyForm, setCompanyForm] = useState({
     company_name: "", segment_id: "", website_url: "", industry: "", description: "", city: "Lagos", region: "", country_code: "NG", source_url: "", source_evidence: "", business_email: "", business_email_publication_confirmed: false, business_phone: "", business_phone_publication_confirmed: false,
   });
@@ -232,11 +230,6 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
   }, [show]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    if (approvedSources.length && !approvedSources.some((source) => String(source.id) === sourceId)) setSourceId(String(approvedSources[0].id));
-    if (!approvedSources.length) setSourceId("");
-  }, [approvedSources, sourceId]);
-
   const perform = async (action: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -286,8 +279,6 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
 
   const createCompany = async (event: FormEvent) => {
     event.preventDefault();
-    const source = approvedSources.find((item) => String(item.id) === sourceId);
-    if (!source) { show("An owner-approved source is required before company records can be created.", "error"); return; }
     const businessEmail = companyForm.business_email.trim();
     const businessPhone = companyForm.business_phone.trim();
     const sourceUrl = companyForm.source_url.trim();
@@ -335,7 +326,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
     const businessPhoneSource = companyDraft.business_phone_source_url.trim();
     const businessPhoneChanged = businessPhone !== (currentCompany?.business_phone || "").trim();
     const businessPhoneSourceChanged = businessPhoneSource !== (currentCompany?.business_phone_source_url || "").trim();
-    if (sourceUrlsChanged && !sourceUrls.length) { show("Keep at least one owner-approved source link on the company record.", "error"); return; }
+    if (sourceUrlsChanged && !sourceUrls.length) { show("Keep at least one source link on the company record.", "error"); return; }
     if (businessEmail && (businessEmailChanged || businessEmailSourceChanged) && (!companyDraft.business_email_publication_confirmed || !businessEmailSource)) { show("Verify the exact source page that explicitly publishes this business email.", "error"); return; }
     if (businessEmail && businessEmailSource && !sourceUrls.includes(businessEmailSource)) { show("The exact business-email source page must also appear in the company source links.", "error"); return; }
     if (businessPhone && (businessPhoneChanged || businessPhoneSourceChanged) && (!companyDraft.business_phone_publication_confirmed || !businessPhoneSource)) { show("Verify the exact source page that explicitly publishes this business phone.", "error"); return; }
@@ -375,12 +366,10 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
 
   const createPerson = async (event: FormEvent) => {
     event.preventDefault();
-    const source = approvedSources.find((item) => String(item.id) === sourceId);
-    if (!source) { show("An owner-approved source is required before decision-maker records can be created.", "error"); return; }
     const sourceUrls = lines(personForm.source_urls);
     const email = personForm.email.trim();
     const phone = personForm.phone.trim();
-    if (!sourceUrls.length) { show("Add at least one approved-source page that supports this person's record.", "error"); return; }
+    if (!sourceUrls.length) { show("Add at least one source page that supports this person's record.", "error"); return; }
     if (email && (!personForm.email_publication_confirmed || !personForm.email_source_url.trim())) {
       show("Confirm that the source explicitly publishes this business/work email and provide its exact page link. Do not infer or enrich email addresses.", "error");
       return;
@@ -419,7 +408,6 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
       .some((value) => value?.toLowerCase().includes(needle));
   });
 
-  const sourceGate = approvedSources.length === 0;
   const refreshWorkspace = useCallback(() => {
     void load();
     onUpdated?.();
@@ -482,56 +470,53 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         <Card>
           <h2 className="text-lg font-bold text-white">Company records</h2>
           <p className="mt-1 mb-4 text-sm text-slate-400">Companies are stored separately from named people. Every record carries one or more source citations and a review trail; no page content is copied wholesale.</p>
-          {sourceGate && <GateNotice />}
           <form onSubmit={(event) => void createCompany(event)} className="space-y-3">
-            <Field label="Company name"><input required minLength={2} maxLength={255} disabled={sourceGate || busy} value={companyForm.company_name} onChange={(event) => setCompanyForm({ ...companyForm, company_name: event.target.value })} className={inputClass} /></Field>
+            <Field label="Company name"><input required minLength={2} maxLength={255} disabled={busy} value={companyForm.company_name} onChange={(event) => setCompanyForm({ ...companyForm, company_name: event.target.value })} className={inputClass} /></Field>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Campaign segment / ICP"><select disabled={busy} value={companyForm.segment_id} onChange={(event) => setCompanyForm({ ...companyForm, segment_id: event.target.value })} className={inputClass}><option value="">Unassigned</option>{segments.filter((item) => item.status === "active").map((item) => <option key={item.id} value={item.id}>{item.name} · P{item.priority_rank}</option>)}</select></Field>
-              <Field label="Industry (source-supported)"><input maxLength={160} disabled={sourceGate || busy} value={companyForm.industry} onChange={(event) => setCompanyForm({ ...companyForm, industry: event.target.value })} className={inputClass} /></Field>
+              <Field label="Industry (source-supported)"><input maxLength={160} disabled={busy} value={companyForm.industry} onChange={(event) => setCompanyForm({ ...companyForm, industry: event.target.value })} className={inputClass} /></Field>
             </div>
-            <Field label="Company website (only if listed in the cited source)"><input type="url" disabled={sourceGate || busy} value={companyForm.website_url} onChange={(event) => setCompanyForm({ ...companyForm, website_url: event.target.value })} className={inputClass} placeholder="https://…" /></Field>
+            <Field label="Company website (only if listed in the cited source)"><input type="url" disabled={busy} value={companyForm.website_url} onChange={(event) => setCompanyForm({ ...companyForm, website_url: event.target.value })} className={inputClass} placeholder="https://…" /></Field>
             <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="City"><input list="prospecting-city-options" disabled={sourceGate || busy} value={companyForm.city} onChange={(event) => setCompanyForm({ ...companyForm, city: event.target.value })} className={inputClass} /><datalist id="prospecting-city-options"><option value="Lagos" /><option value="Abuja" /><option value="Port Harcourt" /></datalist></Field>
-              <Field label="Region / state"><input disabled={sourceGate || busy} value={companyForm.region} onChange={(event) => setCompanyForm({ ...companyForm, region: event.target.value })} className={inputClass} /></Field>
-              <Field label="Country code"><select disabled={sourceGate || busy} value={companyForm.country_code} onChange={(event) => setCompanyForm({ ...companyForm, country_code: event.target.value })} className={inputClass}><option value="NG">NG · Nigeria</option><option value="US">US · United States</option><option value="CA">CA · Canada</option><option value="GB">GB · United Kingdom</option></select></Field>
+              <Field label="City"><input list="prospecting-city-options" disabled={busy} value={companyForm.city} onChange={(event) => setCompanyForm({ ...companyForm, city: event.target.value })} className={inputClass} /><datalist id="prospecting-city-options"><option value="Lagos" /><option value="Abuja" /><option value="Port Harcourt" /></datalist></Field>
+              <Field label="Region / state"><input disabled={busy} value={companyForm.region} onChange={(event) => setCompanyForm({ ...companyForm, region: event.target.value })} className={inputClass} /></Field>
+              <Field label="Country code"><select disabled={busy} value={companyForm.country_code} onChange={(event) => setCompanyForm({ ...companyForm, country_code: event.target.value })} className={inputClass}><option value="NG">NG · Nigeria</option><option value="US">US · United States</option><option value="CA">CA · Canada</option><option value="GB">GB · United Kingdom</option></select></Field>
             </div>
-            <Field label="Company description / evidence summary"><textarea rows={2} disabled={sourceGate || busy} value={companyForm.description} onChange={(event) => setCompanyForm({ ...companyForm, description: event.target.value })} className={inputClass} placeholder="Only facts present in the cited source." /></Field>
-            <Field label="Published business email (optional)"><input type="email" disabled={sourceGate || busy} value={companyForm.business_email} onChange={(event) => setCompanyForm({ ...companyForm, business_email: event.target.value, business_email_publication_confirmed: event.target.value.trim() === companyForm.business_email.trim() ? companyForm.business_email_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
+            <Field label="Company description / evidence summary"><textarea rows={2} disabled={busy} value={companyForm.description} onChange={(event) => setCompanyForm({ ...companyForm, description: event.target.value })} className={inputClass} placeholder="Only facts present in the cited source." /></Field>
+            <Field label="Published business email (optional)"><input type="email" disabled={busy} value={companyForm.business_email} onChange={(event) => setCompanyForm({ ...companyForm, business_email: event.target.value, business_email_publication_confirmed: event.target.value.trim() === companyForm.business_email.trim() ? companyForm.business_email_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
             {companyForm.business_email && <Confirm checked={companyForm.business_email_publication_confirmed} disabled={busy} onChange={(checked) => setCompanyForm({ ...companyForm, business_email_publication_confirmed: checked })}>I verified the exact source page below explicitly publishes this business email.</Confirm>}
-            <Field label="Published business phone (optional)"><input type="tel" maxLength={40} disabled={sourceGate || busy} value={companyForm.business_phone} onChange={(event) => setCompanyForm({ ...companyForm, business_phone: event.target.value, business_phone_publication_confirmed: event.target.value.trim() === companyForm.business_phone.trim() ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
+            <Field label="Published business phone (optional)"><input type="tel" maxLength={40} disabled={busy} value={companyForm.business_phone} onChange={(event) => setCompanyForm({ ...companyForm, business_phone: event.target.value, business_phone_publication_confirmed: event.target.value.trim() === companyForm.business_phone.trim() ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="Only if the cited source explicitly lists it" /></Field>
             {companyForm.business_phone && <Confirm checked={companyForm.business_phone_publication_confirmed} disabled={busy} onChange={(checked) => setCompanyForm({ ...companyForm, business_phone_publication_confirmed: checked })}>I verified the exact source page below explicitly publishes this business phone.</Confirm>}
-            <Field label="Approved source"><select disabled={sourceGate || busy} value={sourceId} onChange={(event) => setSourceId(event.target.value)} className={inputClass}>{approvedSources.map((source) => <option key={source.id} value={source.id}>{source.label} · {source.hostname}</option>)}</select></Field>
-            <Field label="Exact source page URL"><input required type="url" disabled={sourceGate || busy} value={companyForm.source_url} onChange={(event) => setCompanyForm({ ...companyForm, source_url: event.target.value, business_email_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_email_publication_confirmed : false, business_phone_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="https://approved-source.example/company-page" /></Field>
-            <Field label="What the source explicitly states (brief evidence note)"><textarea required minLength={10} maxLength={4000} rows={2} disabled={sourceGate || busy} value={companyForm.source_evidence} onChange={(event) => setCompanyForm({ ...companyForm, source_evidence: event.target.value })} className={inputClass} /></Field>
-            <button disabled={sourceGate || busy} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}>Stage company for review</button>
+            <Field label="Public source page URL"><input required type="url" disabled={busy} value={companyForm.source_url} onChange={(event) => setCompanyForm({ ...companyForm, source_url: event.target.value, business_email_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_email_publication_confirmed : false, business_phone_publication_confirmed: event.target.value === companyForm.source_url ? companyForm.business_phone_publication_confirmed : false })} className={inputClass} placeholder="https://example.com/company-page" /></Field>
+            <Field label="What the source explicitly states (brief evidence note)"><textarea required minLength={10} maxLength={4000} rows={2} disabled={busy} value={companyForm.source_evidence} onChange={(event) => setCompanyForm({ ...companyForm, source_evidence: event.target.value })} className={inputClass} /></Field>
+            <button disabled={busy} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}>Stage company for review</button>
           </form>
         </Card>
 
         <Card>
           <h2 className="text-lg font-bold text-white">Decision-maker records</h2>
           <p className="mt-1 mb-4 text-sm text-slate-400">A person is linked to a company and reviewed separately. Email is optional; enter it only when the reviewed source explicitly publishes it.</p>
-          {sourceGate && <GateNotice />}
-          {!companies.length && <p className="mb-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-slate-400">Create a company record from an approved source before adding a decision-maker.</p>}
+          {!companies.length && <p className="mb-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-slate-400">Create a company record before adding a decision-maker.</p>}
           <form onSubmit={(event) => void createPerson(event)} className="space-y-3">
-            <Field label="Company"><select required disabled={sourceGate || busy || !companies.length} value={personForm.company_id} onChange={(event) => setPersonForm({ ...personForm, company_id: event.target.value })} className={inputClass}><option value="">Select a company</option>{companies.filter((item) => !item.opted_out).map((item) => <option key={item.id} value={item.id}>{item.company_name}{item.city ? ` · ${item.city}` : ""}</option>)}</select></Field>
+            <Field label="Company"><select required disabled={busy || !companies.length} value={personForm.company_id} onChange={(event) => setPersonForm({ ...personForm, company_id: event.target.value })} className={inputClass}><option value="">Select a company</option>{companies.filter((item) => !item.opted_out).map((item) => <option key={item.id} value={item.id}>{item.company_name}{item.city ? ` · ${item.city}` : ""}</option>)}</select></Field>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Full name"><input required minLength={2} maxLength={200} disabled={sourceGate || busy} value={personForm.full_name} onChange={(event) => setPersonForm({ ...personForm, full_name: event.target.value })} className={inputClass} /></Field>
-              <Field label="Job title"><input maxLength={255} disabled={sourceGate || busy} value={personForm.job_title} onChange={(event) => setPersonForm({ ...personForm, job_title: event.target.value })} className={inputClass} /></Field>
+              <Field label="Full name"><input required minLength={2} maxLength={200} disabled={busy} value={personForm.full_name} onChange={(event) => setPersonForm({ ...personForm, full_name: event.target.value })} className={inputClass} /></Field>
+              <Field label="Job title"><input maxLength={255} disabled={busy} value={personForm.job_title} onChange={(event) => setPersonForm({ ...personForm, job_title: event.target.value })} className={inputClass} /></Field>
             </div>
-            <Field label="Published email (leave blank if the source does not show it)"><input type="email" disabled={sourceGate || busy} value={personForm.email} onChange={(event) => setPersonForm({ ...personForm, email: event.target.value, email_publication_confirmed: event.target.value ? personForm.email_publication_confirmed : false })} className={inputClass} placeholder="No enrichment or inferred addresses" /></Field>
+            <Field label="Published email (leave blank if the source does not show it)"><input type="email" disabled={busy} value={personForm.email} onChange={(event) => setPersonForm({ ...personForm, email: event.target.value, email_publication_confirmed: event.target.value ? personForm.email_publication_confirmed : false })} className={inputClass} placeholder="No enrichment or inferred addresses" /></Field>
             {personForm.email && <>
-              <Field label="Exact page URL displaying this email"><input required type="url" disabled={sourceGate || busy} value={personForm.email_source_url} onChange={(event) => setPersonForm({ ...personForm, email_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
+              <Field label="Exact page URL displaying this email"><input required type="url" disabled={busy} value={personForm.email_source_url} onChange={(event) => setPersonForm({ ...personForm, email_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
               <Confirm checked={personForm.email_publication_confirmed} disabled={busy} onChange={(checked) => setPersonForm({ ...personForm, email_publication_confirmed: checked })}>I verified that this exact source page explicitly publishes the business/work email.</Confirm>
             </>}
-            <Field label="Published business/work phone (optional)"><input type="tel" maxLength={40} disabled={sourceGate || busy} value={personForm.phone} onChange={(event) => setPersonForm({ ...personForm, phone: event.target.value, phone_publication_confirmed: event.target.value ? personForm.phone_publication_confirmed : false })} className={inputClass} placeholder="Only if explicitly listed on an allowed source" /></Field>
+            <Field label="Published business/work phone (optional)"><input type="tel" maxLength={40} disabled={busy} value={personForm.phone} onChange={(event) => setPersonForm({ ...personForm, phone: event.target.value, phone_publication_confirmed: event.target.value ? personForm.phone_publication_confirmed : false })} className={inputClass} placeholder="Only if explicitly listed on a public business page" /></Field>
             {personForm.phone && <>
-              <Field label="Exact page URL displaying this work phone"><input required type="url" disabled={sourceGate || busy} value={personForm.phone_source_url} onChange={(event) => setPersonForm({ ...personForm, phone_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
+              <Field label="Exact page URL displaying this work phone"><input required type="url" disabled={busy} value={personForm.phone_source_url} onChange={(event) => setPersonForm({ ...personForm, phone_source_url: event.target.value })} className={inputClass} placeholder="Must also be included in source links below" /></Field>
               <Confirm checked={personForm.phone_publication_confirmed} disabled={busy} onChange={(checked) => setPersonForm({ ...personForm, phone_publication_confirmed: checked })}>I verified that this exact source page explicitly publishes the business/work phone.</Confirm>
             </>}
-            <Field label="Profile link (optional, HTTPS)"><input type="url" disabled={sourceGate || busy} value={personForm.profile_url} onChange={(event) => setPersonForm({ ...personForm, profile_url: event.target.value })} className={inputClass} /></Field>
-            <Field label="Person source page URL(s) · one per line"><textarea required rows={2} disabled={sourceGate || busy} value={personForm.source_urls} onChange={(event) => setPersonForm({ ...personForm, source_urls: event.target.value })} className={inputClass} placeholder="https://approved-source.example/person-or-company-page" /></Field>
-            <Field label="Evidence summary (no pasted page dump)"><textarea required minLength={10} maxLength={4000} rows={2} disabled={sourceGate || busy} value={personForm.source_evidence} onChange={(event) => setPersonForm({ ...personForm, source_evidence: event.target.value })} className={inputClass} /></Field>
-            <button disabled={sourceGate || busy || !companies.length} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}>Stage decision-maker for review</button>
+            <Field label="Profile link (optional, HTTPS)"><input type="url" disabled={busy} value={personForm.profile_url} onChange={(event) => setPersonForm({ ...personForm, profile_url: event.target.value })} className={inputClass} /></Field>
+            <Field label="Person source page URL(s) · one per line"><textarea required rows={2} disabled={busy} value={personForm.source_urls} onChange={(event) => setPersonForm({ ...personForm, source_urls: event.target.value })} className={inputClass} placeholder="https://example.com/person-or-company-page" /></Field>
+            <Field label="Evidence summary (no pasted page dump)"><textarea required minLength={10} maxLength={4000} rows={2} disabled={busy} value={personForm.source_evidence} onChange={(event) => setPersonForm({ ...personForm, source_evidence: event.target.value })} className={inputClass} /></Field>
+            <button disabled={busy || !companies.length} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}>Stage decision-maker for review</button>
           </form>
         </Card>
       </div>
@@ -544,13 +529,13 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
             <select value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)} className={`${inputClass} w-auto`}><option value="all">All review states</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select>
           </div>
         </div>
-        {filteredCompanies.length === 0 ? <Empty>{loading ? "Loading company records…" : "No matching company records. A reviewed and owner-approved source is required before new records can be staged."}</Empty> : (
+        {filteredCompanies.length === 0 ? <Empty>{loading ? "Loading company records…" : "No matching company records. Add a record with a cited public page, or run discovery above."}</Empty> : (
           <div className="mt-4 space-y-3">
             {filteredCompanies.map((company) => (
               <article key={company.id} className="rounded-2xl border border-white/10 bg-slate-950/30 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{company.company_name}</h3><Badge variant={reviewVariant(company.review_status)}>{company.review_status}</Badge>{company.source_type && <Badge variant="default">{company.source_type === "official_business_website" ? "Official business website" : "Public business directory"}</Badge>}{company.auto_staged && company.follow_up_status === "ready_for_manual_follow_up" && <Badge variant="accent">Ready for manual follow-up</Badge>}{company.fit_status !== "pending" && <Badge variant={company.fit_status === "fit" ? "success" : "default"}>fit: {company.fit_status}</Badge>}{company.opted_out && <Badge variant="warning">suppressed</Badge>}</div>
+                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{company.company_name}</h3><Badge variant={reviewVariant(company.review_status)}>{company.review_status}</Badge>{company.source_type && <Badge variant="default">{company.source_type === "official_business_website" ? "Likely business website" : "Likely public business directory"}</Badge>}{company.auto_staged && company.follow_up_status === "ready_for_manual_follow_up" && <Badge variant="accent">Ready for manual follow-up</Badge>}{company.fit_status !== "pending" && <Badge variant={company.fit_status === "fit" ? "success" : "default"}>fit: {company.fit_status}</Badge>}{company.opted_out && <Badge variant="warning">suppressed</Badge>}</div>
                     {company.auto_staged && <p className="mt-1 text-[11px] text-amber-100">Staged automatically; not human-verified. Check the cited business/contact evidence before any manual follow-up.</p>}
                     <p className="mt-1 text-sm text-slate-300">{[company.industry, company.company_domain].filter(Boolean).join(" · ") || "Industry/domain not listed"}</p>
                     <p className="mt-1 text-xs text-slate-400">{[company.city, company.region, company.country_code].filter(Boolean).join(", ") || "Geography not listed"} · {company.segment_name || "No segment"} · {company.people_count} decision-maker(s)</p>
@@ -601,7 +586,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
             ))}
           </div>
         )}
-        <p className="mt-3 text-[11px] text-slate-500">The list shows the first 100 company records. No source gets crawled from this screen; review and permission gates remain separate.</p>
+        <p className="mt-3 text-[11px] text-slate-500">The list shows the first 100 company records. This screen does not fetch pages; source URLs are stored as citations for staff review.</p>
       </Card>
     </div>
   );
@@ -615,9 +600,6 @@ function Confirm({ checked, onChange, children, disabled = false }: { checked: b
   return <label className={`flex items-start gap-2 text-xs text-slate-300 ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} className="mt-0.5 accent-blue-500" /><span>{children}</span></label>;
 }
 
-function GateNotice() {
-  return <p className="mb-3 rounded-xl border border-amber-400/20 bg-amber-500/[0.05] p-3 text-xs text-amber-100">No owner-approved source is available. Record creation is locked until permission, terms, privacy/policy and the applicable privacy/compliance review are documented.</p>;
-}
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <p className="mt-4 rounded-xl border border-dashed border-white/10 p-4 text-sm text-slate-500">{children}</p>;

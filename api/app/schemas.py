@@ -1086,6 +1086,7 @@ class ProspectingBusinessDiscoveryIn(BaseModel):
     service_need: Optional[str] = Field(None, max_length=200)
     segment_id: Optional[int] = Field(None, ge=1)
     max_results: int = Field(default=8, ge=3, le=12)
+    source_mode: Literal["flexible", "approved_only"] = "flexible"
 
     @field_validator("business_type", "market", "service_need")
     @classmethod
@@ -1339,7 +1340,7 @@ def _sensitive_evidence_query_key(value: str) -> bool:
 
 
 def _validate_public_evidence_url(value: Optional[str]) -> Optional[str]:
-    """Validate a citation without fetching it; source approval is checked in the route."""
+    """Validate a public citation without fetching it; explicit source blocks are checked in the route."""
     if value is None:
         return None
     from urllib.parse import parse_qsl, unquote, urlsplit

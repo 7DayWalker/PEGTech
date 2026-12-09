@@ -1,9 +1,9 @@
 """PEGTech-owned, staff-only lead-research workspace.
 
-Company discovery can use an explicitly enabled web-search API, with results
-kept transient until a staff member verifies a cited page and its exact host is
-owner-approved. Direct page fetching remains a separate, explicit, bounded
-workflow. Manual tasks, drafts and contact history never send messages.
+Flexible business discovery is the default: staff-triggered search results may
+queue safe public pages for bounded inspection without pre-approving each host;
+approved-host-only mode remains optional. Extracted records stay pending for
+human evidence review. Manual tasks and drafts never send or schedule messages.
 """
 from __future__ import annotations
 
@@ -662,18 +662,18 @@ def _build_prospecting_import_plan(db: Session, raw_csv: bytes) -> _ProspectingI
         ],
     )
 
-    # Every row must cite an active, owner-approved source. This validates a
-    # citation only; import never fetches URLs or stores a copy of the CSV.
+    # Every row must cite a safe HTTPS page. This validates citations only;
+    # import never fetches URLs or stores a copy of the CSV.
     for item in items:
         try:
-            source = _approved_source_for_url(db, item.payload.source_url)
-            item.source_url = validate_explicit_page_url(item.payload.source_url, source.hostname)
+            source_host = _host_for_evidence_url(db, item.payload.source_url)
+            item.source_url = validate_explicit_page_url(item.payload.source_url, source_host)
             if item.payload.email:
-                item.email_source_url = validate_explicit_page_url(item.payload.email_source_url or "", source.hostname)
+                item.email_source_url = validate_explicit_page_url(item.payload.email_source_url or "", source_host)
                 if item.email_source_url != item.source_url:
-                    _add_import_error(item, "Email source must be the exact approved source URL cited in this row.")
+                    _add_import_error(item, "Email source must be the exact source URL cited in this row.")
         except HTTPException as exc:
-            detail = exc.detail if isinstance(exc.detail, str) else "Source citation is not approved."
+            detail = exc.detail if isinstance(exc.detail, str) else "Source citation is not allowed."
             _add_import_error(item, detail)
 
         if item.payload.segment_slug:
@@ -861,7 +861,7 @@ def _verify_prospecting_import_preview_token(token: str, raw_csv: bytes, staff_i
 def _commit_prospecting_import(db: Session, staff: models.AdminUser, plan: _ProspectingImportPlan) -> dict[str, int]:
     summary = _import_plan_summary(plan)
     if summary["error_count"]:
-        raise HTTPException(status_code=409, detail="The CSV or its source/record state changed after preview; review the new validation errors before importing.")
+        raise HTTPException(status_code=409, detail="The CSV, citation, or record state changed after preview; review the new validation errors before importing.")
 
     companies_by_row: dict[int, models.ProspectCompany] = {}
     companies_imported = 0
@@ -1047,7 +1047,7 @@ async def commit_prospecting_import(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result = _import_plan_summary(plan)
     if result["error_count"]:
-        raise HTTPException(status_code=409, detail="Source approval or record state changed after preview; refresh the preview before importing.")
+        raise HTTPException(status_code=409, detail="A citation or record state changed after preview; refresh the preview before importing.")
     imported = _commit_prospecting_import(db, staff, plan)
     return {"total_rows": result["total_rows"], **imported}
 
@@ -1079,7 +1079,8 @@ def _get_company(db: Session, company_id: Optional[int]) -> Optional[models.Pros
     return company
 
 
-def _approved_source_for_url(db: Session, url: str) -> models.ProspectingSource:
+def _host_for_evidence_url(db: Session, url: str) -> str:
+    """Validate a cited public URL without requiring a host to be pre-registered."""
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
@@ -1089,23 +1090,22 @@ def _approved_source_for_url(db: Session, url: str) -> models.ProspectingSource:
     if parts.scheme.lower() != "https" or not host or port not in (None, 443):
         raise HTTPException(status_code=422, detail="Source evidence must use HTTPS on the standard web port.")
     source = db.query(models.ProspectingSource).filter_by(hostname=host).first()
-    if not source:
-        raise HTTPException(status_code=409, detail="Every source link must belong to a registered, owner-approved source.")
-    _ensure_source_approved(db, source)
+    if source and not _source_is_usable_for_evidence(db, source):
+        raise HTTPException(status_code=409, detail="This source was explicitly paused or rejected and cannot be used for new evidence.")
     try:
-        validate_explicit_page_url(url, source.hostname)
+        validate_explicit_page_url(url, host)
     except CrawlPolicyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return source
+    return host
 
 
-def _validate_approved_source_urls(db: Session, urls: list[str]) -> list[str]:
+def _validate_evidence_source_urls(db: Session, urls: list[str]) -> list[str]:
     if not urls or len(urls) > 25:
-        raise HTTPException(status_code=422, detail="Provide between one and 25 approved-source evidence links.")
+        raise HTTPException(status_code=422, detail="Provide between one and 25 HTTPS evidence links.")
     canonical: list[str] = []
     for url in urls:
-        source = _approved_source_for_url(db, url)
-        canonical.append(validate_explicit_page_url(url, source.hostname))
+        host = _host_for_evidence_url(db, url)
+        canonical.append(validate_explicit_page_url(url, host))
     if len(set(canonical)) != len(canonical):
         raise HTTPException(status_code=422, detail="Duplicate source-evidence links are not allowed.")
     return canonical
@@ -1151,6 +1151,85 @@ def _source_is_currently_approved(db: Session, source: models.ProspectingSource)
     ):
         return False
     return True
+
+
+def _source_is_usable_for_discovery(
+    db: Session,
+    source: models.ProspectingSource,
+    source_mode: str,
+) -> bool:
+    """Approved-only is available when desired; flexible mode accepts pending public hosts.
+
+    Explicitly paused/rejected records and paused source classes always remain blocked.
+    Auto-discovered records are labeled as such; they are not represented as owner-approved.
+    """
+    if _source_is_currently_approved(db, source):
+        return True
+    if source_mode != "flexible" or source.status not in {"pending", "auto_discovered"}:
+        return False
+    policy = (
+        db.get(models.ProspectingSourcePolicy, source.catalog_policy_id)
+        if source.catalog_policy_id
+        else db.query(models.ProspectingSourcePolicy).filter_by(source_type=source.source_type).first()
+    )
+    return not policy or policy.status not in {"paused", "rejected"}
+
+
+def _source_is_usable_for_evidence(db: Session, source: models.ProspectingSource) -> bool:
+    """Allow citations from flexible-mode discovery; keep explicit rejects/pauses blocked."""
+    return _source_is_usable_for_discovery(db, source, "flexible")
+
+
+def _search_result_source_type(title: str, snippet: str, domain: str) -> str:
+    text = f"{title} {snippet} {domain}".casefold()
+    if re.search(r"\b(directory|directories|listing|listings|yellow pages|business index|business register)\b", text):
+        return "public_business_directory"
+    return "official_business_website"
+
+
+def _source_for_search_result(
+    db: Session,
+    *,
+    result: Any,
+    staff_id: int,
+    source_mode: str,
+) -> tuple[Optional[models.ProspectingSource], Optional[str]]:
+    """Bind a provider result to its exact HTTPS host, creating a transparent auto record in flexible mode."""
+    try:
+        parts = urlsplit(result.url)
+        host = (parts.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
+        result_domain = (result.domain or "").encode("idna").decode("ascii").lower().rstrip(".")
+        if not host or result_domain != host:
+            return None, None
+        canonical_url = validate_explicit_page_url(result.url, host)
+    except (UnicodeError, ValueError, CrawlPolicyError):
+        return None, None
+
+    source = db.query(models.ProspectingSource).filter_by(hostname=host).first()
+    if source:
+        if not _source_is_usable_for_discovery(db, source, source_mode):
+            return None, None
+        return source, canonical_url
+    if source_mode != "flexible":
+        return None, None
+
+    source_type = _search_result_source_type(result.title, result.snippet, host)
+    policy = db.query(models.ProspectingSourcePolicy).filter_by(source_type=source_type).first()
+    if policy and policy.status in {"paused", "rejected"}:
+        return None, None
+    source = models.ProspectingSource(
+        label=_source_text(result.title, 160) or host,
+        origin_url=f"https://{host}",
+        hostname=host,
+        source_type=source_type,
+        status="auto_discovered",
+        use_permitted=False,
+        decision_note="Auto-discovered from a staff-triggered public web search in flexible mode; not individually owner-approved.",
+        created_by_id=staff_id,
+    )
+    db.add(source)
+    db.flush()
+    return source, canonical_url
 
 
 def _ensure_source_approved(db: Session, source: models.ProspectingSource) -> None:
@@ -1603,7 +1682,7 @@ def create_company(
     staff: models.AdminUser = Depends(require_staff()),
 ):
     segment = _get_segment(db, payload.segment_id)
-    source_urls = _validate_approved_source_urls(db, payload.source_urls)
+    source_urls = _validate_evidence_source_urls(db, payload.source_urls)
     domain = _normalized_domain(payload.company_domain)
     if payload.company_domain and not domain:
         raise HTTPException(status_code=422, detail="Enter a company hostname only, without a scheme or path.")
@@ -1621,7 +1700,7 @@ def create_company(
 
     business_email_source_url = None
     if business_email:
-        business_email_source_url = _validate_approved_source_urls(db, [payload.business_email_source_url])[0]
+        business_email_source_url = _validate_evidence_source_urls(db, [payload.business_email_source_url])[0]
         if business_email_source_url not in set(source_urls) or not payload.business_email_publication_confirmed:
             raise HTTPException(status_code=422, detail="A business email requires its exact cited source page and explicit publication confirmation.")
     elif payload.business_email_source_url:
@@ -1629,7 +1708,7 @@ def create_company(
 
     business_phone_source_url = None
     if business_phone:
-        business_phone_source_url = _validate_approved_source_urls(db, [payload.business_phone_source_url])[0]
+        business_phone_source_url = _validate_evidence_source_urls(db, [payload.business_phone_source_url])[0]
         if business_phone_source_url not in set(source_urls) or not payload.business_phone_publication_confirmed:
             raise HTTPException(status_code=422, detail="A business phone requires its exact cited source page and explicit publication confirmation.")
     elif payload.business_phone_source_url:
@@ -1696,9 +1775,9 @@ def review_company(
     before_state = _record_state(company)
 
     if "source_urls" in updates:
-        company.source_urls = _validate_approved_source_urls(db, updates["source_urls"])
+        company.source_urls = _validate_evidence_source_urls(db, updates["source_urls"])
     elif updates.get("review_status") == "approved":
-        company.source_urls = _validate_approved_source_urls(db, company.source_urls or [])
+        company.source_urls = _validate_evidence_source_urls(db, company.source_urls or [])
 
     if "segment_id" in updates:
         segment = _get_segment(db, updates["segment_id"])
@@ -1739,7 +1818,7 @@ def review_company(
                     raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business email.")
                 if not email_source:
                     raise HTTPException(status_code=422, detail="A new or changed business email requires its exact cited source page.")
-                email_source = _validate_approved_source_urls(db, [email_source])[0]
+                email_source = _validate_evidence_source_urls(db, [email_source])[0]
                 if email_source not in set(company.source_urls or []):
                     raise HTTPException(status_code=422, detail="The business-email source page must also appear in the company's source links.")
             if (company.opted_out or updates.get("opted_out") is True) and email_changed:
@@ -1762,7 +1841,7 @@ def review_company(
         if email_source != current_business_email_source:
             if updates.get("business_email_publication_confirmed") is not True:
                 raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business email.")
-            email_source = _validate_approved_source_urls(db, [email_source])[0]
+            email_source = _validate_evidence_source_urls(db, [email_source])[0]
         if email_source not in set(company.source_urls or []):
             raise HTTPException(status_code=422, detail="The business-email source page must also appear in the company's source links.")
         company.business_email_source_url = email_source
@@ -1782,7 +1861,7 @@ def review_company(
                     raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business phone.")
                 if not phone_source:
                     raise HTTPException(status_code=422, detail="A new or changed business phone requires its exact cited source page.")
-                phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+                phone_source = _validate_evidence_source_urls(db, [phone_source])[0]
                 if phone_source not in set(company.source_urls or []):
                     raise HTTPException(status_code=422, detail="The business-phone source page must also appear in the company's source links.")
             if (company.opted_out or updates.get("opted_out") is True) and phone_changed:
@@ -1805,7 +1884,7 @@ def review_company(
         if phone_source != current_business_phone_source:
             if updates.get("business_phone_publication_confirmed") is not True:
                 raise HTTPException(status_code=422, detail="Confirm that the exact cited source explicitly publishes this business phone.")
-            phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+            phone_source = _validate_evidence_source_urls(db, [phone_source])[0]
         if phone_source not in set(company.source_urls or []):
             raise HTTPException(status_code=422, detail="The business-phone source page must also appear in the company's source links.")
         company.business_phone_source_url = phone_source
@@ -1830,7 +1909,7 @@ def review_company(
         if new_status in {"approved", "rejected"} and len((updates.get("review_note") or company.review_note or "").strip()) < 3:
             raise HTTPException(status_code=422, detail="An approval or rejection requires a review note.")
         if new_status == "approved" and (not company.source_urls or not company.source_evidence):
-            raise HTTPException(status_code=409, detail="This company has no recorded owner-approved public-source evidence.")
+            raise HTTPException(status_code=409, detail="This company has no recorded public-source evidence.")
         company.review_status = new_status
         if new_status == "pending":
             company.reviewed_by_id = None
@@ -1903,7 +1982,7 @@ def create_person(
         raise HTTPException(status_code=422, detail="Create and source-review a company record before adding its decision-maker.")
     if company.opted_out:
         raise HTTPException(status_code=409, detail="This company is opted out of further prospecting.")
-    source_urls = _validate_approved_source_urls(db, payload.source_urls)
+    source_urls = _validate_evidence_source_urls(db, payload.source_urls)
     email = _normalized_email(str(payload.email)) if payload.email else None
     phone = _normalized_phone(payload.phone)
     if payload.phone and not phone:
@@ -1912,7 +1991,7 @@ def create_person(
         raise HTTPException(status_code=409, detail="This email, work phone, or company domain is on PEGTech's local suppression ledger.")
     email_source_url = None
     if email:
-        email_source_url = _validate_approved_source_urls(db, [payload.email_source_url])[0]
+        email_source_url = _validate_evidence_source_urls(db, [payload.email_source_url])[0]
         canonical = set(source_urls)
         if email_source_url not in canonical:
             raise HTTPException(status_code=422, detail="The email-source link must also appear in the person's recorded source links.")
@@ -1920,7 +1999,7 @@ def create_person(
         raise HTTPException(status_code=422, detail="An email-source link is allowed only when a source explicitly publishes the email.")
     phone_source_url = None
     if phone:
-        phone_source_url = _validate_approved_source_urls(db, [payload.phone_source_url])[0]
+        phone_source_url = _validate_evidence_source_urls(db, [payload.phone_source_url])[0]
         if phone_source_url not in set(source_urls) or not payload.phone_publication_confirmed:
             raise HTTPException(status_code=422, detail="A work phone requires its exact cited source page and explicit publication confirmation.")
     elif payload.phone_source_url:
@@ -2045,20 +2124,19 @@ def search_company_candidates(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     eligible_indexes: set[int] = set()
+    catalog_by_host: dict[str, models.ProspectingSource] = {}
     if payload.research_mode == "prospects" and payload.business_type:
         catalog_sources = [
             source for source in db.query(models.ProspectingSource).filter_by(status="approved", use_permitted=True).all()
             if _source_is_currently_approved(db, source)
         ]
-        catalog = {source.hostname.casefold().rstrip("."): source for source in catalog_sources}
-        allowed_results = [result for result in results if result.domain.casefold().rstrip(".") in catalog]
+        catalog_by_host = {source.hostname.casefold().rstrip("."): source for source in catalog_sources}
         scores, eligible_indexes, results_scored_by_ai = score_business_results(
             business_type=payload.business_type,
             location=payload.market,
             need=payload.focus,
-            results=allowed_results,
+            results=results,
         )
-        results = allowed_results
     elif payload.research_mode == "prospects" and segment is not None:
         scores, results_scored_by_ai = score_company_results(
             segment_name=segment.name,
@@ -2076,8 +2154,9 @@ def search_company_candidates(
         item["fit_reason"] = scores.get(index, {}).get("fit_reason")
         if payload.research_mode == "prospects" and payload.business_type:
             item["suggested_relevant"] = index in eligible_indexes
-            source = next((source for source in catalog_sources if source.hostname.casefold().rstrip(".") == result.domain.casefold().rstrip(".")), None)
+            source = catalog_by_host.get(result.domain.casefold().rstrip("."))
             item["source_type"] = source.source_type if source else None
+            item["source_status"] = source.status if source else "unreviewed"
         result_items.append(item)
     return {
         "research_mode": payload.research_mode,
@@ -2090,7 +2169,7 @@ def search_company_candidates(
         "results": result_items,
         "results_saved": False,
         "notice": (
-            "Prospect search cards are transient. A staff member must verify the cited page, and its exact host must be owner-approved before a company can be staged in PEGTech."
+            "Prospect search cards are transient and not saved. Staff can use Flexible discovery to inspect safe public results without pre-approving every host, or choose approved-only mode. Verify cited evidence before manual follow-up."
             if payload.research_mode == "prospects"
             else "Company and competitor research cards are transient and are not saved to PEGTech. Verify information directly at each cited page."
         ),
@@ -2103,7 +2182,7 @@ def discover_businesses(
     db: Session = Depends(get_db),
     staff: models.AdminUser = Depends(require_staff()),
 ):
-    """Search any business category, then queue only exact-host approved source pages."""
+    """Search a business category and inspect results in flexible or approved-only mode."""
     if not PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED:
         raise HTTPException(status_code=503, detail="Business web search is disabled pending the configured provider's terms and data-flow review.")
     if not is_supported_search_provider(PROSPECTING_SEARCH_PROVIDER):
@@ -2112,7 +2191,7 @@ def discover_businesses(
     if not PROSPECTING_SEARCH_API_KEY.strip():
         raise HTTPException(status_code=503, detail="The server-side web-search key is not configured. Store it as a secret; never send it from the browser or chat.")
     if not PEGTECH_PROSPECTING_CRAWL_ENABLED:
-        raise HTTPException(status_code=503, detail="Business search is available, but permitted page inspection is disabled. Enable the bounded crawler only after the source catalog and crawl controls are ready.")
+        raise HTTPException(status_code=503, detail="Business search is available, but page inspection is disabled. Enable the bounded crawler to inspect search results.")
 
     segment = _get_segment(db, payload.segment_id, require_active=True) if payload.segment_id else None
     if payload.segment_id and not segment:
@@ -2134,31 +2213,40 @@ def discover_businesses(
         logger.warning("business discovery search failed for staff_id=%s provider=%s", staff.id, PROSPECTING_SEARCH_PROVIDER)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    catalog_sources = [
-        source for source in db.query(models.ProspectingSource).filter_by(status="approved", use_permitted=True).all()
-        if _source_is_currently_approved(db, source)
-    ]
-    catalog_by_host = {source.hostname.casefold().rstrip("."): source for source in catalog_sources}
+    source_mode = payload.source_mode
+    usable_sources: dict[int, models.ProspectingSource] = {}
     allowed_results: list[Any] = []
     result_sources: dict[int, models.ProspectingSource] = {}
+    canonical_urls: dict[int, str] = {}
     unapproved_source_count = 0
+    approved_catalog_result_count = 0
     unsafe_url_count = 0
     seen_pages: set[str] = set()
-    for index, result in enumerate(provider_results, start=1):
-        source = catalog_by_host.get(result.domain.casefold().rstrip("."))
-        if not source:
-            unapproved_source_count += 1
-            continue
-        try:
-            canonical_url = validate_explicit_page_url(result.url, source.hostname)
-        except CrawlPolicyError:
-            unsafe_url_count += 1
+    for result in provider_results:
+        source, canonical_url = _source_for_search_result(
+            db,
+            result=result,
+            staff_id=staff.id,
+            source_mode=source_mode,
+        )
+        if not source or not canonical_url:
+            if source_mode == "approved_only":
+                unapproved_source_count += 1
+            else:
+                unsafe_url_count += 1
             continue
         if canonical_url in seen_pages:
             continue
         seen_pages.add(canonical_url)
+        if _source_is_currently_approved(db, source):
+            approved_catalog_result_count += 1
+        else:
+            unapproved_source_count += 1
         allowed_results.append(result)
-        result_sources[len(allowed_results)] = source
+        result_index = len(allowed_results)
+        result_sources[result_index] = source
+        canonical_urls[result_index] = canonical_url
+        usable_sources[source.id] = source
 
     try:
         scores, eligible_indexes, results_scored_by_ai = score_business_results(
@@ -2190,7 +2278,7 @@ def discover_businesses(
             continue
         score = scores.get(result_index, {}).get("fit_score")
         score = score if isinstance(score, int) and 0 <= score <= 100 else None
-        pages.append((result.url, result_index, score))
+        pages.append((canonical_urls[result_index], result_index, score))
 
     now = _now()
     run_rows: list[models.ProspectingDiscoveryRun] = []
@@ -2220,10 +2308,10 @@ def discover_businesses(
                 headers={"Retry-After": str(retry_after)},
             )
 
-        sources_by_id = {source.id: source for source in catalog_sources}
+        sources_by_id = usable_sources
         for source_id, page_candidates in list(pages_by_source.items())[:min(3, available_slots)]:
             source = sources_by_id.get(source_id)
-            if not source or not _source_is_currently_approved(db, source):
+            if not source or not _source_is_usable_for_discovery(db, source, source_mode):
                 skipped_busy_sources += 1
                 continue
             active_run = db.query(models.ProspectingDiscoveryRun.id).filter(
@@ -2240,20 +2328,24 @@ def discover_businesses(
                     skipped_source_cooldown += 1
                     continue
             selected_pages = page_candidates[:PROSPECTING_MAX_PAGES_PER_RUN]
-            page_urls = [allowed_results[result_index - 1].url for _url, result_index, _score in selected_pages]
+            page_urls = [url for url, _result_index, _score in selected_pages]
             page_score_map = {
-                allowed_results[result_index - 1].url: {
+                url: {
                     "fit_score": score,
                     "fit_reason": _source_text(scores.get(result_index, {}).get("fit_reason"), 360),
                 }
-                for _url, result_index, score in selected_pages
+                for url, result_index, score in selected_pages
             }
+            allowed_source_statuses = ["approved"] if source_mode == "approved_only" else ["approved", "pending", "auto_discovered"]
             claimed = (
                 db.query(models.ProspectingSource)
                 .filter(
                     models.ProspectingSource.id == source.id,
-                    models.ProspectingSource.status == "approved",
-                    models.ProspectingSource.use_permitted.is_(True),
+                    models.ProspectingSource.status.in_(allowed_source_statuses),
+                    or_(
+                        models.ProspectingSource.status != "approved",
+                        models.ProspectingSource.use_permitted.is_(True),
+                    ),
                     or_(models.ProspectingSource.crawl_lock_until.is_(None), models.ProspectingSource.crawl_lock_until <= now),
                 )
                 .update(
@@ -2276,6 +2368,7 @@ def discover_businesses(
                     "country_code": payload.country_code,
                     "service_need": payload.service_need,
                     "provider": PROSPECTING_SEARCH_PROVIDER,
+                    "source_mode": source_mode,
                     "pages": page_score_map,
                 },
                 created_by_id=staff.id,
@@ -2301,10 +2394,11 @@ def discover_businesses(
             "result_index": index,
             "source_type": source.source_type,
             "source_label": source.label,
+            "source_status": source.status,
             "fit_score": scores.get(index, {}).get("fit_score"),
             "fit_reason": _source_text(scores.get(index, {}).get("fit_reason"), 360),
             "suggested_for_inspection": index in candidate_result_indexes,
-            "queued_for_inspection": result.url in queued_urls,
+            "queued_for_inspection": canonical_urls[index] in queued_urls,
         })
         result_items.append(item)
 
@@ -2317,19 +2411,22 @@ def discover_businesses(
         "service_need": payload.service_need,
         "segment_id": segment.id if segment else None,
         "provider": PROSPECTING_SEARCH_PROVIDER,
+        "source_mode": source_mode,
         "queries": queries,
         "results_scored_by_ai": results_scored_by_ai,
         "results": result_items,
-        "approved_catalog_result_count": len(allowed_results),
+        "approved_catalog_result_count": approved_catalog_result_count,
+        "eligible_result_count": len(allowed_results),
         "unapproved_source_result_count": unapproved_source_count,
         "unsafe_or_blocked_url_count": unsafe_url_count,
         "candidate_page_count": len(candidate_result_indexes),
         "queued_page_count": len(queued_urls),
         "skipped_busy_source_count": skipped_busy_sources,
         "skipped_source_cooldown_count": skipped_source_cooldown,
-        "runs": [_run_out(run, next((source.label for source in catalog_sources if source.id == run.source_id), None)) for run in run_rows],
+        "runs": [_run_out(run, usable_sources.get(run.source_id).label if usable_sources.get(run.source_id) else None) for run in run_rows],
         "notice": (
-            "Only citations from the owner-approved exact-host catalog were inspected. Extracted businesses and explicitly published business/work contacts are staged as pending evidence review and marked ready for manual follow-up; staff must verify the cited evidence before contacting anyone. No message is sent or scheduled. Search ranking and AI scores are suggestions, not verification."
+            ("Only exact-host sources already owner-approved were inspected. " if source_mode == "approved_only" else "Flexible mode inspected public search-result hosts after HTTPS, network-safety, and robots checks; auto-discovered hosts are not represented as owner-approved. ")
+            + "Extracted businesses and explicitly published business/work contacts remain pending human evidence review. Staff must verify the cited page before contact. No message is sent or scheduled; ranking and fit scores are suggestions, not verification."
         ),
     }
 
@@ -2520,6 +2617,7 @@ def prospecting_status(
         "provider": "PEGTech lead workspace with opt-in company web search",
         "source_count": db.query(models.ProspectingSource.id).count(),
         "approved_source_count": db.query(models.ProspectingSource.id).filter_by(status="approved").count(),
+        "auto_discovered_source_count": db.query(models.ProspectingSource.id).filter_by(status="auto_discovered").count(),
         "pending_source_count": db.query(models.ProspectingSource.id).filter_by(status="pending").count(),
         "prospect_count": db.query(models.Prospect.id).count(),
         "pending_review_count": db.query(models.Prospect.id).filter_by(review_status="pending").count(),
@@ -2534,7 +2632,7 @@ def prospecting_status(
         "suppression_retention_days": PROSPECTING_SUPPRESSION_RETENTION_DAYS,
         "suppression_retention_configured": PROSPECTING_SUPPRESSION_RETENTION_DAYS != 0,
         "suppression_retention_indefinite": PROSPECTING_SUPPRESSION_RETENTION_DAYS == -1,
-        "crawl_disabled_reason": None if PEGTECH_PROSPECTING_CRAWL_ENABLED else "Outbound page fetching is disabled by default; owner-approved sources and PEGTECH_PROSPECTING_CRAWL_ENABLED=1 are both required.",
+        "crawl_disabled_reason": None if PEGTECH_PROSPECTING_CRAWL_ENABLED else "Outbound page fetching is disabled by the PEGTECH_PROSPECTING_CRAWL_ENABLED setting.",
         "automated_outreach": False,
     }
 
@@ -2953,6 +3051,10 @@ def _process_claimed_discovery_run(
 ) -> dict[str, Any]:
     page_urls = list(run.page_urls or [])
     source_id = source.id
+    context = run.search_context if isinstance(run.search_context, dict) else {}
+    source_mode = context.get("source_mode", "approved_only")
+    if source_mode not in {"approved_only", "flexible"}:
+        source_mode = "approved_only"
     seen: dict[str, models.Prospect] = {}
     page_errors = 0
     pages_fetched = 0
@@ -2963,9 +3065,9 @@ def _process_claimed_discovery_run(
     try:
         db.refresh(source)
         db.refresh(run)
-        if not PEGTECH_PROSPECTING_CRAWL_ENABLED or not _source_is_currently_approved(db, source):
+        if not PEGTECH_PROSPECTING_CRAWL_ENABLED or not _source_is_usable_for_discovery(db, source, source_mode):
             run.status = "blocked"
-            run.error = "The crawl gate or owner-approved source permission was withdrawn before this run started."
+            run.error = "The crawl gate was disabled or this source was paused/rejected before the run started."
             run.finished_at = _now()
             db.commit()
             return {**_run_out(run, source.label), "pages": []}
@@ -3015,14 +3117,14 @@ def _process_claimed_discovery_run(
         db.commit()
         for page_url in page_urls:
             db.refresh(source)
-            if not _source_is_currently_approved(db, source):
+            if not _source_is_usable_for_discovery(db, source, source_mode):
                 page_errors += 1
                 page = models.ProspectingSourcePage(
                     run_id=run.id,
                     source_id=source.id,
                     url=page_url,
                     http_status=0,
-                    fetch_error="Source approval was withdrawn before this page was fetched.",
+                    fetch_error="Source was paused/rejected or no longer available before this page was fetched.",
                 )
                 db.add(page)
                 db.commit()
@@ -3282,9 +3384,13 @@ def process_next_discovery_run() -> bool:
                 source.updated_at = _now()
             db.commit()
             return True
-        if not source or not _source_is_currently_approved(db, source):
+        run_context = run.search_context if isinstance(run.search_context, dict) else {}
+        source_mode = run_context.get("source_mode", "approved_only")
+        if source_mode not in {"approved_only", "flexible"}:
+            source_mode = "approved_only"
+        if not source or not _source_is_usable_for_discovery(db, source, source_mode):
             run.status = "blocked"
-            run.error = "The source or source-class catalog permission is no longer approved; no page content was fetched."
+            run.error = "The source is not available in this run mode; no page content was fetched."
             run.finished_at = _now()
             run.worker_lease_until = None
             if source:
@@ -3369,9 +3475,9 @@ def review_prospect(
         raise HTTPException(status_code=422, detail="An approval or rejection requires a review note.")
 
     if "source_urls" in updates:
-        prospect.source_urls = _validate_approved_source_urls(db, updates["source_urls"])
+        prospect.source_urls = _validate_evidence_source_urls(db, updates["source_urls"])
     elif updates.get("review_status") == "approved":
-        prospect.source_urls = _validate_approved_source_urls(db, prospect.source_urls or [])
+        prospect.source_urls = _validate_evidence_source_urls(db, prospect.source_urls or [])
     if prospect.email and prospect.email_source_url and prospect.email_source_url not in set(prospect.source_urls or []) and "email_source_url" not in updates:
         raise HTTPException(status_code=422, detail="Keep the email's published source link in the person's recorded source links.")
     if prospect.phone and prospect.phone_source_url and prospect.phone_source_url not in set(prospect.source_urls or []) and "phone_source_url" not in updates:
@@ -3423,7 +3529,7 @@ def review_prospect(
                     raise HTTPException(status_code=422, detail="Confirm that the cited source explicitly publishes this email; do not infer or enrich it.")
                 if not email_source:
                     raise HTTPException(status_code=422, detail="A new or changed email requires the exact reviewed source link that explicitly publishes it.")
-                email_source = _validate_approved_source_urls(db, [email_source])[0]
+                email_source = _validate_evidence_source_urls(db, [email_source])[0]
                 source_urls = set(prospect.source_urls or [])
                 if email_source not in source_urls:
                     raise HTTPException(status_code=422, detail="The email-source link must also appear in the person's recorded source links.")
@@ -3435,7 +3541,7 @@ def review_prospect(
     elif "email_source_url" in updates:
         if not prospect.email:
             raise HTTPException(status_code=422, detail="An email-source link is only allowed when an email is recorded.")
-        email_source = _validate_approved_source_urls(db, [updates["email_source_url"]])[0]
+        email_source = _validate_evidence_source_urls(db, [updates["email_source_url"]])[0]
         if email_source not in set(prospect.source_urls or []):
             raise HTTPException(status_code=422, detail="The email-source link must also appear in the person's recorded source links.")
         if updates.get("email_publication_confirmed") is not True:
@@ -3457,7 +3563,7 @@ def review_prospect(
                     raise HTTPException(status_code=422, detail="Confirm that the cited source explicitly publishes this work phone; do not infer or enrich it.")
                 if not phone_source:
                     raise HTTPException(status_code=422, detail="A new or changed work phone requires its exact cited source page.")
-                phone_source = _validate_approved_source_urls(db, [phone_source])[0]
+                phone_source = _validate_evidence_source_urls(db, [phone_source])[0]
                 if phone_source not in set(prospect.source_urls or []):
                     raise HTTPException(status_code=422, detail="The phone-source link must also appear in the person's recorded source links.")
             if _is_suppressed(db, None, effective_company_domain, phone):
@@ -3474,7 +3580,7 @@ def review_prospect(
             raise HTTPException(status_code=422, detail="A phone-source link is only allowed when a work phone is recorded.")
         if updates.get("phone_publication_confirmed") is not True:
             raise HTTPException(status_code=422, detail="Confirm that the newly cited source explicitly publishes this work phone.")
-        phone_source = _validate_approved_source_urls(db, [updates["phone_source_url"]])[0]
+        phone_source = _validate_evidence_source_urls(db, [updates["phone_source_url"]])[0]
         if phone_source not in set(prospect.source_urls or []):
             raise HTTPException(status_code=422, detail="The phone-source link must also appear in the person's recorded source links.")
         prospect.phone_source_url = phone_source

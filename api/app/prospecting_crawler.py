@@ -1,10 +1,12 @@
-"""Bounded, robots-aware fetcher for explicitly approved public sources.
+"""Bounded, robots-aware fetcher for staff-triggered public-page inspection.
 
-This module uses only Python's standard library. It fetches no data until a
-staff member explicitly submits page URLs for an owner-approved source and the
-API-level crawl switch is enabled. Redirects and non-public IP destinations are
-rejected; page contents are parsed in memory and discarded after minimal audit
-metadata and published email candidates are saved.
+This module uses only Python's standard library. Flexible business discovery
+may queue safe public HTTPS pages from search results without prior host
+approval; an approved-host-only mode remains available. Fetches require the
+API-level crawl switch, check robots.txt first, and reject redirects and
+non-public IP destinations. Page content is parsed in memory and discarded
+after minimal audit metadata and explicitly published business/contact facts
+are saved for human review.
 """
 from __future__ import annotations
 
@@ -121,7 +123,7 @@ def _public_ip_for(hostname: str) -> str:
     try:
         answers = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise CrawlError("The approved source hostname could not be resolved.") from exc
+        raise CrawlError("The public source hostname could not be resolved.") from exc
     addresses: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
     for answer in answers:
         raw_ip = answer[4][0]
@@ -133,7 +135,7 @@ def _public_ip_for(hostname: str) -> str:
             raise CrawlPolicyError("The source hostname resolved to a private or reserved network address.")
         addresses.add(parsed)
     if not addresses:
-        raise CrawlError("The approved source hostname has no usable public address.")
+        raise CrawlError("The source hostname has no usable public address.")
     # Prefer IPv4 where a site publishes both families: some API hosts do not
     # have outbound IPv6 routing. Pinning still prevents a second DNS lookup.
     selected = sorted(addresses, key=lambda address: (address.version != 4, address.compressed))[0]
@@ -148,7 +150,7 @@ def _request_target(url: str) -> tuple[str, str]:
     except (UnicodeError, ValueError) as exc:
         raise CrawlPolicyError("The page URL is malformed.") from exc
     if parts.scheme.lower() != "https" or not hostname or port not in (None, 443):
-        raise CrawlPolicyError("Only HTTPS pages on the approved standard web port are supported.")
+        raise CrawlPolicyError("Only HTTPS pages on the standard web port are supported.")
     if parts.username or parts.password or parts.fragment:
         raise CrawlPolicyError("Page URLs cannot include credentials or fragments.")
     path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
@@ -687,8 +689,8 @@ def _is_sensitive_query_key(value: str) -> bool:
     return normalized in _SENSITIVE_QUERY_KEYS
 
 
-def validate_explicit_page_url(url: str, approved_hostname: str) -> str:
-    """Canonicalize a staff-supplied URL and bind it to the exact approved host."""
+def validate_explicit_page_url(url: str, expected_hostname: str) -> str:
+    """Canonicalize a staff-selected URL and bind it to the exact expected host."""
     hostname, _target = _request_target(url)
     try:
         parts = urlsplit(url)
@@ -696,9 +698,9 @@ def validate_explicit_page_url(url: str, approved_hostname: str) -> str:
         port = parts.port
     except (UnicodeError, ValueError) as exc:
         raise CrawlPolicyError("A submitted page URL is malformed.") from exc
-    approved_hostname = approved_hostname.encode("idna").decode("ascii").lower().rstrip(".")
-    if hostname != approved_hostname or port not in (None, 443):
-        raise CrawlPolicyError("Every page URL must use the exact HTTPS hostname approved for this source.")
+    expected_hostname = expected_hostname.encode("idna").decode("ascii").lower().rstrip(".")
+    if hostname != expected_hostname or port not in (None, 443):
+        raise CrawlPolicyError("Every page URL must use the exact HTTPS hostname associated with its source.")
     if input_host != hostname:
         raise CrawlPolicyError("The submitted URL hostname did not normalize safely.")
     if any(_is_sensitive_query_key(key) for key, _value in parse_qsl(parts.query, keep_blank_values=True)):
