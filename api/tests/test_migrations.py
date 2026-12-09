@@ -1,8 +1,11 @@
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+
+from sqlalchemy.dialects import postgresql
 
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -308,3 +311,22 @@ def test_segment_company_migration_seeds_icps_and_backfills_existing_people(tmp_
     market_json = {row[0]: row[2] for row in segments}["sme-founders"]
     assert "Port Harcourt" in market_json
     assert "English-speaking Canada" in market_json
+
+
+def test_prospecting_revision_names_fit_postgresql_identifier_limit():
+    migration_path = (
+        API_ROOT
+        / "migrations"
+        / "versions"
+        / "4e91ab72c6d0_automated_business_prospecting.py"
+    )
+    migration = migration_path.read_text(encoding="utf-8")
+    names = re.findall(r'name="([^"]+)"', migration)
+    names.extend(re.findall(r'(?:create|drop)_foreign_key\(\s*"([^"]+)"', migration))
+    names.extend(re.findall(r'(?:create|drop)_(?:check|unique)_constraint\(\s*"([^"]+)"', migration))
+    names.extend(re.findall(r'(?:create|drop)_index\(\s*"([^"]+)"', migration))
+
+    assert names
+    dialect = postgresql.dialect()
+    for name in names:
+        dialect.validate_identifier(name)

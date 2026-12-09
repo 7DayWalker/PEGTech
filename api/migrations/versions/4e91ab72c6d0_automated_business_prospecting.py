@@ -61,7 +61,7 @@ def upgrade() -> None:
         batch.add_column(sa.Column("source_type", sa.String(length=40), nullable=False, server_default="public_business_directory"))
         batch.add_column(sa.Column("catalog_policy_id", sa.Integer(), nullable=True))
         batch.create_foreign_key(
-            "fk_prospecting_sources_catalog_policy_id_prospecting_source_policies",
+            "fk_prospecting_sources_catalog_policy",
             "prospecting_source_policies", ["catalog_policy_id"], ["id"], ondelete="SET NULL",
         )
         batch.create_index("ix_prospecting_sources_source_type", ["source_type"])
@@ -141,7 +141,7 @@ def downgrade() -> None:
     with op.batch_alter_table("prospecting_sources") as batch:
         batch.drop_index("ix_prospecting_sources_catalog_policy_id")
         batch.drop_index("ix_prospecting_sources_source_type")
-        batch.drop_constraint("fk_prospecting_sources_catalog_policy_id_prospecting_source_policies", type_="foreignkey")
+        batch.drop_constraint("fk_prospecting_sources_catalog_policy", type_="foreignkey")
         batch.drop_column("catalog_policy_id")
         batch.drop_column("source_type")
 
