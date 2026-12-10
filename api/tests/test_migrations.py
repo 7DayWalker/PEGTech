@@ -160,6 +160,7 @@ def test_matching_unversioned_schema_is_stamped_without_losing_data(tmp_path):
         application_columns = {item[1] for item in connection.execute("PRAGMA table_info(applications)")}
         discovery_run_columns = {item[1] for item in connection.execute("PRAGMA table_info(prospecting_discovery_runs)")}
         discovery_run_indexes = {item[1] for item in connection.execute("PRAGMA index_list(prospecting_discovery_runs)")}
+        company_columns = {item[1] for item in connection.execute("PRAGMA table_info(prospect_companies)")}
 
     assert row == (481, "Preserved Visitor", "preserve@example.com", "Keep this record", "new")
     assert "worker_lease_until" in discovery_run_columns
@@ -167,7 +168,9 @@ def test_matching_unversioned_schema_is_stamped_without_losing_data(tmp_path):
         "ix_prospecting_runs_source_status", "ix_prospecting_runs_staff_created_at",
         "ix_prospecting_runs_status_created", "ix_prospecting_runs_status_lease",
     }.issubset(discovery_run_indexes)
-    assert revision == ("4e91ab72c6d0",)
+    assert revision == ("8b6c71e4d2af",)
+    assert "duplicates_skipped" in discovery_run_columns
+    assert {"recommended_offer", "research_confidence", "research_evidence"}.issubset(company_columns)
     assert "site_conversion_events" in table_names
     assert "notification_outbox" in table_names
     native_prospecting_tables = {
@@ -225,7 +228,7 @@ def test_migration_adopts_observed_nullable_legacy_schema_without_mutating_it(tm
             }
             assert set(columns).issubset(actual_columns)
 
-    assert revision == ("4e91ab72c6d0",)
+    assert revision == ("8b6c71e4d2af",)
     native_prospecting_tables = {
         "prospecting_sources", "prospecting_source_reviews", "prospecting_discovery_runs",
         "prospecting_source_pages", "prospects", "prospect_suppressions",
@@ -298,7 +301,7 @@ def test_segment_company_migration_seeds_icps_and_backfills_existing_people(tmp_
         ).fetchall()
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
 
-    assert revision == ("4e91ab72c6d0",)
+    assert revision == ("8b6c71e4d2af",)
     assert person[0] is not None
     assert company[:3] == ("Legacy Services Ltd", "legacy.example", "pending")
     assert "approved.example/directory/legacy" in company[3]

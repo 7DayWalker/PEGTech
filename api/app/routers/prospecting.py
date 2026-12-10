@@ -47,6 +47,8 @@ from app.prospecting_csv import (
     ProspectingCSVParseResult,
     parse_prospecting_csv,
 )
+from app.prospecting_drafts import generate_cold_email_draft
+from app.prospecting_research import OFFER_LABELS, research_business_offer_fit
 from app.prospecting_crawler import (
     CrawlError,
     CrawlPolicyError,
@@ -102,6 +104,7 @@ class _ImportRowPlan:
     company_ref_row: Optional[int] = None
     person_dedupe_key: Optional[str] = None
     person_file_identity: Optional[str] = None
+    crm_duplicate: bool = False
 
 
 @dataclass
@@ -285,6 +288,9 @@ def _prospect_out(
         "company_domain": company.company_domain if company and company.company_domain else prospect.company_domain,
         "company_city": company.city if company else None,
         "company_country_code": company.country_code if company else None,
+        "company_review_status": company.review_status if company else None,
+        "company_fit_status": company.fit_status if company else None,
+        "company_recommended_offer": company.recommended_offer if company else None,
         "profile_url": prospect.profile_url,
         "source_urls": prospect.source_urls or [],
         "source_evidence": prospect.source_evidence,
@@ -360,6 +366,9 @@ def _company_out(
         "fit_status": company.fit_status,
         "fit_score": company.fit_score,
         "fit_notes": company.fit_notes,
+        "recommended_offer": company.recommended_offer,
+        "research_confidence": company.research_confidence,
+        "research_evidence": company.research_evidence or [],
         "fit_reviewed_by_id": company.fit_reviewed_by_id,
         "fit_reviewed_at": _iso(company.fit_reviewed_at),
         "opted_out": company.opted_out,
@@ -382,6 +391,7 @@ def _run_out(run: models.ProspectingDiscoveryRun, source_label: Optional[str] = 
         "companies_staged": run.companies_staged,
         "prospects_staged": run.prospects_staged,
         "suppressed_skipped": run.suppressed_skipped,
+        "duplicates_skipped": run.duplicates_skipped,
         "status": run.status,
         "robots_status": run.robots_status,
         "error": run.error,
@@ -560,7 +570,7 @@ def _check_activity_target(
             raise HTTPException(status_code=404, detail="Company record not found.")
         suppressed = bool(
             record.opted_out
-            or _is_suppressed(db, None, record.company_domain)
+            or _is_suppressed(db, record.business_email, record.company_domain)
             or (channel == "phone" and _is_suppressed(db, None, record.company_domain, record.business_phone))
         )
     else:
@@ -579,6 +589,19 @@ def _check_activity_target(
         )
     if suppressed and activity_type and activity_type != "note":
         raise HTTPException(status_code=409, detail="This record is opted out or suppressed. PEGTech cannot create a follow-up task, message draft or contact attempt for it.")
+    if activity_type == "draft":
+        if entity_type == "company":
+            reviewed_and_fit = record.review_status == "approved" and record.fit_status == "fit"
+        else:
+            reviewed_and_fit = bool(
+                record.review_status == "approved"
+                and record.fit_status == "fit"
+                and company
+                and company.review_status == "approved"
+                and company.fit_status == "fit"
+            )
+        if not reviewed_and_fit:
+            raise HTTPException(status_code=409, detail="A staff member must approve the cited evidence and mark both the record and company as a fit before saving a message draft.")
     return suppressed
 
 
@@ -714,6 +737,19 @@ def _build_prospecting_import_plan(db: Session, raw_csv: bytes) -> _ProspectingI
         if _is_suppressed(db, None, domain):
             _add_import_error(item, "This company domain is on the local suppression ledger.")
             continue
+        if _find_matching_crm_lead(
+            db, company_name=payload.company_name, company_domain=domain, city=payload.city,
+        ):
+            item.status = "duplicate"
+            item.crm_duplicate = True
+            item.messages.append("Business already exists in PEGTech's CRM; it will not be imported into prospecting.")
+            company_rows_by_dedupe[item.company_dedupe_key] = item
+            if domain:
+                company_rows_by_domain.setdefault(domain, item)
+            name_key = _company_name_key(payload.company_name)
+            if name_key:
+                company_rows_by_name.setdefault(name_key, []).append(item)
+            continue
 
         identity = item.company_dedupe_key
         prior = company_rows_by_dedupe.get(identity)
@@ -755,6 +791,19 @@ def _build_prospecting_import_plan(db: Session, raw_csv: bytes) -> _ProspectingI
     for item in items:
         payload = item.payload
         if payload.record_type != "person" or item.status == "error":
+            continue
+
+        person_email = _normalized_email(str(payload.email)) if payload.email else None
+        if _find_matching_crm_lead(
+            db,
+            company_name=payload.company_name,
+            company_domain=payload.company_domain,
+            city=payload.city,
+            email=person_email,
+        ):
+            item.status = "duplicate"
+            item.crm_duplicate = True
+            item.messages.append("Business or published contact already exists in PEGTech's CRM; the row will not be imported.")
             continue
 
         domain = _normalized_domain(payload.company_domain)
@@ -1325,6 +1374,84 @@ def _find_company(db: Session, company_name: Optional[str], company_domain: Opti
     return None
 
 
+def _domains_refer_to_same_business(left: Optional[str], right: Optional[str]) -> bool:
+    left_domain = _normalized_domain(left)
+    right_domain = _normalized_domain(right)
+    if not left_domain or not right_domain:
+        return False
+    return (
+        left_domain == right_domain
+        or left_domain.endswith("." + right_domain)
+        or right_domain.endswith("." + left_domain)
+    )
+
+
+def _find_matching_crm_lead(
+    db: Session,
+    *,
+    company_name: Optional[str] = None,
+    company_domain: Optional[str] = None,
+    city: Optional[str] = None,
+    email: Optional[str] = None,
+    phone: Optional[str] = None,
+) -> Optional[models.Lead]:
+    """Find a private CRM duplicate by exact email, domain, or unambiguous name.
+
+    Only an internal ID is used by callers; CRM lead details are never copied
+    into prospecting records or returned from the discovery API.
+    """
+    normalized_email = _normalized_email(email)
+    if normalized_email:
+        match = db.query(models.Lead).filter(func.lower(models.Lead.email) == normalized_email).first()
+        if match:
+            return match
+
+    normalized_phone = _normalized_phone(phone)
+    if normalized_phone:
+        for lead in db.query(models.Lead).filter(models.Lead.phone.isnot(None)).all():
+            if _normalized_phone(lead.phone) == normalized_phone:
+                return lead
+
+    target_domain = _normalized_domain(company_domain)
+    personal_email_domains = {
+        "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "outlook.com",
+        "hotmail.com", "live.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
+    }
+    if not target_domain and normalized_email and "@" in normalized_email:
+        email_domain = _normalized_domain(normalized_email.rsplit("@", 1)[-1])
+        if email_domain and email_domain not in personal_email_domains:
+            target_domain = email_domain
+    if target_domain:
+        # Candidate filtering is broad; exact host equivalence is checked in
+        # Python so partial-string matches (e.g. example.com.evil) do not merge.
+        candidates = db.query(models.Lead).filter(or_(
+            models.Lead.website.ilike(f"%{target_domain}%"),
+            models.Lead.email.ilike(f"%@{target_domain}"),
+        )).limit(100).all()
+        for lead in candidates:
+            lead_domain = _normalized_domain(lead.website)
+            if not lead_domain and lead.email and "@" in lead.email:
+                lead_domain = _normalized_domain(lead.email.rsplit("@", 1)[-1])
+            if _domains_refer_to_same_business(target_domain, lead_domain):
+                return lead
+
+    name_key = " ".join((company_name or "").casefold().split())
+    if name_key:
+        named = db.query(models.Lead).filter(
+            func.lower(models.Lead.business_name) == name_key
+        ).limit(2).all()
+        target_city = " ".join((city or "").casefold().split())
+        if len(named) == 1:
+            lead_city = " ".join((named[0].city or "").casefold().split())
+            if not target_city or not lead_city or target_city == lead_city:
+                return named[0]
+        if len(named) > 1 and target_city:
+            for lead in named:
+                if " ".join((lead.city or "").casefold().split()) == target_city:
+                    return lead
+    return None
+
+
 def _upsert_auto_business(
     db: Session,
     run: models.ProspectingDiscoveryRun,
@@ -1332,14 +1459,15 @@ def _upsert_auto_business(
     business: ParsedBusiness,
     source_type: str,
     fit_context: Optional[dict[str, Any]] = None,
-) -> tuple[Optional[models.ProspectCompany], bool, bool]:
-    """Stage one structured, publicly described business; return company/new/suppressed."""
+    research: Optional[Any] = None,
+) -> tuple[Optional[models.ProspectCompany], bool, bool, bool]:
+    """Stage one structured business; return company/new/suppressed/CRM-duplicate."""
     name = " ".join((business.company_name or "").split())[:255]
     if len(name) < 2:
-        return None, False, False
+        return None, False, False, False
     domain = _normalized_domain(business.company_domain)
     if domain and _is_suppressed(db, None, domain):
-        return None, False, True
+        return None, False, True, False
     email = _normalized_email(business.business_email)
     phone = business.business_phone.strip()[:40] if business.business_phone else None
     if email and _is_suppressed(db, email, domain):
@@ -1347,11 +1475,15 @@ def _upsert_auto_business(
     if phone and _is_suppressed(db, None, domain, phone):
         phone = None
     website_url = _safe_profile_url(business.website_url)
+    if _find_matching_crm_lead(
+        db, company_name=name, company_domain=domain, city=business.city, email=email, phone=phone,
+    ):
+        return None, False, False, True
     company = _find_company(db, name, domain)
     result_created = company is None
     if company:
         if company.opted_out or _is_suppressed(db, None, company.company_domain):
-            return None, False, True
+            return None, False, True, False
         before_state = _record_state(company)
         changed_fields: list[str] = []
         urls = list(company.source_urls or [])
@@ -1378,13 +1510,46 @@ def _upsert_auto_business(
         if not company.segment_id and run.segment_id:
             company.segment_id = run.segment_id
             changed_fields.append("segment_id")
+        if research:
+            old_evidence = list(company.research_evidence or [])
+            known = {(item.get("source_url"), item.get("quote"), item.get("offer")) for item in old_evidence if isinstance(item, dict)}
+            for item in research.evidence:
+                identity = (item.get("source_url"), item.get("quote"), item.get("offer"))
+                if identity not in known and len(old_evidence) < 25:
+                    old_evidence.append(item)
+                    known.add(identity)
+            if old_evidence != list(company.research_evidence or []):
+                company.research_evidence = old_evidence
+                changed_fields.append("research_evidence")
+            if company.fit_reviewed_at is None:
+                confidence_rank = {"low": 1, "medium": 2, "high": 3}
+                current_rank = confidence_rank.get(company.research_confidence or "", 0)
+                new_rank = confidence_rank.get(research.confidence or "", 0)
+                if research.recommended_offer and new_rank > current_rank:
+                    if company.recommended_offer != research.recommended_offer:
+                        company.recommended_offer = research.recommended_offer
+                        changed_fields.append("recommended_offer")
+                    company.research_confidence = research.confidence
+                    changed_fields.append("research_confidence")
+                    if company.fit_notes != research.fit_notes:
+                        company.fit_notes = research.fit_notes
+                        changed_fields.append("fit_notes")
+                elif company.research_confidence is None and research.confidence:
+                    company.research_confidence = research.confidence
+                    changed_fields.append("research_confidence")
+                    if not company.fit_notes and research.fit_notes:
+                        company.fit_notes = research.fit_notes
+                        changed_fields.append("fit_notes")
+                elif not company.fit_notes and research.fit_notes:
+                    company.fit_notes = research.fit_notes
+                    changed_fields.append("fit_notes")
         if changed_fields:
             _add_record_event(
                 db, entity_type="company", entity_id=company.id, event_type="source_updated",
                 actor_id=run.created_by_id, changed_fields=changed_fields,
                 before_state=before_state, after_state=_record_state(company),
             )
-        return company, False, False
+        return company, False, False, False
 
     context = fit_context or {}
     fit_score = context.get("fit_score")
@@ -1393,6 +1558,11 @@ def _upsert_auto_business(
         f"Auto-staged from structured business information explicitly published on a {source_type.replace('_', ' ')} page. "
         "Staff must check the cited page and contact details before first follow-up."
     )
+    fit_notes_parts = []
+    if isinstance(fit_reason, str) and fit_reason.strip():
+        fit_notes_parts.append(f"Search-result relevance suggestion (unverified): {fit_reason.strip()}")
+    if research and research.fit_notes:
+        fit_notes_parts.append(research.fit_notes)
     company = models.ProspectCompany(
         segment_id=run.segment_id,
         discovery_run_id=run.id,
@@ -1416,7 +1586,10 @@ def _upsert_auto_business(
         review_status="pending",
         fit_status="pending",
         fit_score=fit_score if isinstance(fit_score, int) and 0 <= fit_score <= 100 else None,
-        fit_notes=f"AI triage — unverified: {fit_reason}"[:4000] if isinstance(fit_reason, str) and fit_reason.strip() else None,
+        fit_notes=" ".join(fit_notes_parts)[:4000] or None,
+        recommended_offer=research.recommended_offer if research else None,
+        research_confidence=research.confidence if research else None,
+        research_evidence=research.evidence if research else [],
         opted_out=False,
         created_by_id=run.created_by_id,
     )
@@ -1425,10 +1598,10 @@ def _upsert_auto_business(
     _add_record_event(
         db, entity_type="company", entity_id=company.id, event_type="created",
         actor_id=run.created_by_id,
-        changed_fields=["company_name", "website_url", "company_domain", "business_email", "business_phone", "source_type", "segment_id", "source_urls", "source_evidence"],
+        changed_fields=["company_name", "website_url", "company_domain", "business_email", "business_phone", "source_type", "segment_id", "source_urls", "source_evidence", "recommended_offer", "research_confidence", "research_evidence"],
         after_state=_record_state(company),
     )
-    return company, result_created, False
+    return company, result_created, False, False
 
 
 def _apply_contact(
@@ -1697,6 +1870,11 @@ def create_company(
         raise HTTPException(status_code=422, detail="The published business phone is invalid.")
     if _is_suppressed(db, business_email, domain, business_phone):
         raise HTTPException(status_code=409, detail="This company domain or business contact is on PEGTech's local suppression ledger.")
+    if _find_matching_crm_lead(
+        db, company_name=payload.company_name, company_domain=domain, city=payload.city,
+        email=business_email, phone=business_phone,
+    ):
+        raise HTTPException(status_code=409, detail="A matching business already exists in PEGTech's CRM; it will not be added to prospecting.")
 
     business_email_source_url = None
     if business_email:
@@ -1797,7 +1975,7 @@ def review_company(
         company.company_name = updates["company_name"]
     if "company_domain" in updates or "company_name" in updates:
         company.dedupe_key = _company_dedupe_key(company.company_name, company.company_domain)
-    for field in ("website_url", "industry", "description", "city", "region", "country_code", "source_evidence", "review_note", "fit_notes"):
+    for field in ("website_url", "industry", "description", "city", "region", "country_code", "source_evidence", "review_note", "fit_notes", "recommended_offer"):
         if field in updates:
             setattr(company, field, updates[field])
     if "country_code" in updates and updates["country_code"]:
@@ -1989,6 +2167,11 @@ def create_person(
         raise HTTPException(status_code=422, detail="The work phone number is invalid.")
     if _is_suppressed(db, email, company.company_domain, phone):
         raise HTTPException(status_code=409, detail="This email, work phone, or company domain is on PEGTech's local suppression ledger.")
+    if _find_matching_crm_lead(
+        db, company_name=company.company_name, company_domain=company.company_domain,
+        city=company.city, email=email, phone=phone,
+    ):
+        raise HTTPException(status_code=409, detail="A matching business or published contact already exists in PEGTech's CRM; it will not be added to prospecting.")
     email_source_url = None
     if email:
         email_source_url = _validate_evidence_source_urls(db, [payload.email_source_url])[0]
@@ -2431,6 +2614,124 @@ def discover_businesses(
     }
 
 
+@router.post("/drafts/generate", status_code=201)
+def generate_prospecting_draft(
+    payload: schemas.ProspectingDraftGenerateIn,
+    db: Session = Depends(get_db),
+    staff: models.AdminUser = Depends(require_staff()),
+):
+    """Save one evidence-led email draft for a reviewed, qualified record.
+
+    This route only writes a draft activity. It has no sender, queue, scheduler,
+    Gmail, SMTP, campaign, or messaging-provider call.
+    """
+    contact_name: Optional[str] = None
+    job_title: Optional[str] = None
+    person: Optional[models.Prospect] = None
+    company: Optional[models.ProspectCompany]
+
+    if payload.entity_type == "company":
+        company = _get_company(db, payload.entity_id)
+        if not company:
+            raise HTTPException(status_code=404, detail="Company record not found.")
+        if company.review_status != "approved" or company.fit_status != "fit":
+            raise HTTPException(status_code=409, detail="A staff member must approve the cited company evidence and mark the company as a fit before drafting.")
+        if not company.recommended_offer:
+            raise HTTPException(status_code=409, detail="A staff member must select the best-fitting PEGTech offer before drafting.")
+        _check_activity_target(db, "company", company.id, "draft", "email")
+        recipient_email = _normalized_email(company.business_email)
+        recipient_source = company.business_email_source_url
+        if not recipient_email or not recipient_source or recipient_source not in set(company.source_urls or []):
+            raise HTTPException(status_code=409, detail="A cold-email draft needs a business email explicitly published on a cited source page.")
+        if _is_suppressed(db, recipient_email, company.company_domain):
+            raise HTTPException(status_code=409, detail="This business email or company domain is suppressed; a draft cannot be generated.")
+    else:
+        person = _get_prospect(db, payload.entity_id)
+        if not person:
+            raise HTTPException(status_code=404, detail="Person record not found.")
+        company = _get_company(db, person.company_id) if person.company_id else None
+        if not company:
+            raise HTTPException(status_code=409, detail="Link the named contact to a reviewed company before drafting.")
+        if person.review_status != "approved" or person.fit_status != "fit":
+            raise HTTPException(status_code=409, detail="A staff member must approve the named contact evidence and mark the person as a fit before drafting.")
+        if company.review_status != "approved" or company.fit_status != "fit":
+            raise HTTPException(status_code=409, detail="The linked company must be approved and marked as a fit before drafting.")
+        if not company.recommended_offer:
+            raise HTTPException(status_code=409, detail="A staff member must select the best-fitting PEGTech offer before drafting.")
+        _check_activity_target(db, "person", person.id, "draft", "email")
+        recipient_email = _normalized_email(person.email)
+        recipient_source = person.email_source_url
+        if not recipient_email or not recipient_source or recipient_source not in set(person.source_urls or []):
+            raise HTTPException(status_code=409, detail="A person-level draft needs a work email explicitly published on one of that person's cited source pages.")
+        if _is_suppressed(db, recipient_email, company.company_domain, person.phone):
+            raise HTTPException(status_code=409, detail="This person, email, or company is suppressed; a draft cannot be generated.")
+        contact_name = person.full_name
+        job_title = person.job_title
+
+    assert company is not None
+    offer_evidence_urls = [
+        item.get("source_url")
+        for item in (company.research_evidence or [])
+        if isinstance(item, dict) and item.get("offer") == company.recommended_offer and isinstance(item.get("source_url"), str)
+    ]
+    source_candidates = [recipient_source, *offer_evidence_urls, *(company.source_urls or []), *(person.source_urls if person else [])]
+    source_urls: list[str] = []
+    for source_url in source_candidates:
+        if not isinstance(source_url, str) or source_url in source_urls or len(source_urls) >= 25:
+            continue
+        try:
+            _host_for_evidence_url(db, source_url)
+        except HTTPException:
+            continue
+        source_urls.append(source_url)
+    if recipient_source not in source_urls:
+        raise HTTPException(status_code=409, detail="The published contact email citation is missing, unsafe, or no longer usable as prospecting evidence.")
+    try:
+        drafted = generate_cold_email_draft(
+            company_name=company.company_name,
+            contact_name=contact_name,
+            job_title=job_title,
+            city=company.city,
+            country_code=company.country_code,
+            industry=company.industry,
+            description=company.description,
+            source_evidence=" ".join(part for part in (
+                company.source_evidence or "",
+                person.source_evidence if person else "",
+            ) if part),
+            fit_notes=company.fit_notes,
+            recommended_offer=company.recommended_offer,
+            research_evidence=list(company.research_evidence or []),
+            source_urls=source_urls,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    now = _now()
+    activity = models.ProspectingActivity(
+        entity_type=payload.entity_type,
+        entity_id=payload.entity_id,
+        activity_type="draft",
+        channel="email",
+        subject=drafted["subject"] or f"A {OFFER_LABELS[company.recommended_offer].lower()} idea for {company.company_name}"[:255],
+        body_text=drafted["body"],
+        status="draft",
+        due_at=None,
+        completed_at=None,
+        created_by_id=staff.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(activity)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The draft could not be saved; refresh the record and try again.") from exc
+    db.refresh(activity)
+    return {**_activity_out(activity), "recipient": recipient_email, "automated_outreach": False}
+
+
 @router.get("/activities")
 def list_prospecting_activities(
     entity_type: str = Query(..., pattern="^(company|person)$"),
@@ -2547,7 +2848,9 @@ def update_prospecting_activity(
     updates = payload.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(status_code=422, detail="Provide at least one task or draft field to update.")
-    suppressed = _check_activity_target(db, activity.entity_type, activity.entity_id)
+    archive_only = activity.activity_type == "draft" and updates == {"status": "archived"}
+    target_activity_type = None if archive_only else activity.activity_type
+    suppressed = _check_activity_target(db, activity.entity_type, activity.entity_id, target_activity_type, activity.channel)
     allowed_after_opt_out = (
         activity.activity_type == "task" and updates.get("status") == "cancelled"
     ) or (
@@ -3061,6 +3364,7 @@ def _process_claimed_discovery_run(
     companies_staged = 0
     contacts_staged = 0
     suppressed_skipped = 0
+    duplicates_skipped = 0
     denied_by_robots = 0
     try:
         db.refresh(source)
@@ -3206,13 +3510,33 @@ def _process_claimed_discovery_run(
                 business_companies: list[models.ProspectCompany] = []
                 company_by_domain: dict[str, models.ProspectCompany] = {}
                 company_by_name: dict[str, models.ProspectCompany] = {}
+                page_domain = _normalized_domain(urlsplit(page_url).hostname)
                 for business in matched_businesses:
-                    company, added, suppressed = _upsert_auto_business(
+                    business_domain = _normalized_domain(business.company_domain) or _normalized_domain(business.website_url)
+                    use_official_page_text = bool(
+                        source.source_type == "official_business_website"
+                        and page_domain
+                        and business_domain
+                        and _domains_refer_to_same_business(page_domain, business_domain)
+                    )
+                    offer_fit = research_business_offer_fit(
+                        page_url=page_url,
+                        source_type=source.source_type,
+                        company_description=business.description,
+                        company_industry=business.industry,
+                        page_title=parsed.title if use_official_page_text else None,
+                        page_description=parsed.description if use_official_page_text else None,
+                        page_evidence_text=parsed.evidence_text if use_official_page_text else None,
+                        company_website_url=business.website_url,
+                    )
+                    company, added, suppressed, duplicate = _upsert_auto_business(
                         db, run, page_url, business, source.source_type,
                         fit_context if isinstance(fit_context, dict) else {},
+                        research=offer_fit,
                     )
                     companies_staged += int(added)
                     suppressed_skipped += int(suppressed)
+                    duplicates_skipped += int(duplicate)
                     if company:
                         business_companies.append(company)
                         domain = _normalized_domain(business.company_domain)
@@ -3220,6 +3544,15 @@ def _process_claimed_discovery_run(
                             company_by_domain[domain] = company
                         company_by_name[" ".join(business.company_name.casefold().split())] = company
                 for contact in parsed.contacts:
+                    if _find_matching_crm_lead(
+                        db,
+                        company_name=contact.company_name,
+                        company_domain=contact.company_domain,
+                        email=contact.email,
+                        phone=contact.phone,
+                    ):
+                        duplicates_skipped += 1
+                        continue
                     contact_company = None
                     contact_domain = _normalized_domain(contact.company_domain)
                     if contact_domain:
@@ -3273,6 +3606,7 @@ def _process_claimed_discovery_run(
         run.companies_staged = companies_staged
         run.prospects_staged = contacts_staged
         run.suppressed_skipped = suppressed_skipped
+        run.duplicates_skipped = duplicates_skipped
         if denied_by_robots == len(page_urls) and not pages_fetched:
             run.status = "blocked_by_robots"
         elif not pages_fetched:

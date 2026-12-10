@@ -53,6 +53,9 @@ type Company = {
   fit_status: "pending" | "fit" | "not_fit";
   fit_score?: number | null;
   fit_notes?: string | null;
+  recommended_offer?: "web_development" | "mobile_apps" | "digital_marketing" | "ai_solutions" | null;
+  research_confidence?: "low" | "medium" | "high" | null;
+  research_evidence?: Array<{ offer?: string; signal?: string; quote?: string; source_url?: string; evidence_type?: string }>;
   opted_out: boolean;
   people_count: number;
   created_at?: string | null;
@@ -90,6 +93,7 @@ type CompanyDraft = {
   fit_status: Company["fit_status"];
   fit_score: string;
   fit_notes: string;
+  recommended_offer: string;
   opted_out: boolean;
 };
 type PersonDraft = {
@@ -177,6 +181,7 @@ function companyDraftFrom(item: Company): CompanyDraft {
     fit_status: item.fit_status,
     fit_score: item.fit_score == null ? "" : String(item.fit_score),
     fit_notes: item.fit_notes || "",
+    recommended_offer: item.recommended_offer || "",
     opted_out: item.opted_out,
   };
 }
@@ -355,6 +360,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
         fit_status: companyDraft.fit_status,
         fit_score: score,
         fit_notes: companyDraft.fit_notes.trim() || null,
+        recommended_offer: companyDraft.recommended_offer || null,
         opted_out: companyDraft.opted_out,
       });
       await readResponse<Company>(res, "Could not save this company review.");
@@ -548,6 +554,12 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
                       <span>Added {dateLabel(company.created_at)}</span>
                     </div>
                     {company.source_evidence && <p className="mt-2 text-xs text-slate-500">Evidence: {company.source_evidence}</p>}
+                    {(company.recommended_offer || company.research_confidence) && <div className="mt-2 rounded-xl border border-emerald-400/15 bg-emerald-500/[0.04] p-3">
+                      <div className="flex flex-wrap items-center gap-2"><strong className="text-xs text-emerald-100">{company.recommended_offer ? `Possible PEGTech fit: ${({ web_development: "Web Development", mobile_apps: "Mobile Apps", digital_marketing: "Digital Marketing", ai_solutions: "AI Solutions" } as const)[company.recommended_offer]}` : "No specific PEGTech offer match · fit unknown"}</strong>{company.research_confidence && <Badge variant={company.research_confidence === "high" ? "success" : company.research_confidence === "medium" ? "accent" : "warning"}>{company.research_confidence} evidence</Badge>}</div>
+                      {company.fit_notes && <p className="mt-1 text-xs leading-5 text-slate-300">{company.fit_notes}</p>}
+                      {(company.research_evidence || []).map((item, index) => <p key={`${company.id}-research-${index}`} className="mt-2 text-xs leading-5 text-slate-400">{item.quote ? <>“{item.quote}”</> : item.signal}{item.quote && item.signal ? ` · ${item.signal}` : ""}{item.source_url && <> · <a href={item.source_url} target="_blank" rel="noreferrer" className="text-blue-300">cited source ↗</a></>}</p>)}
+                      <p className="mt-2 text-[10px] text-slate-500">Research is a hypothesis, not proof of buying intent. Verify the cited source and choose or edit the offer before qualification; keep the fit unknown if evidence is too weak.</p>
+                    </div>}
                     {company.review_note && <p className="mt-1 text-xs text-slate-500">Review note: {company.review_note}</p>}
                   </div>
                   <div className="flex gap-2">
@@ -555,7 +567,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
                     <button disabled={busy} onClick={() => { setEditingCompanyId(company.id); setCompanyDraft(companyDraftFrom(company)); }} className={`${buttonClass} border border-white/10 bg-white/5 px-3 text-slate-200 hover:bg-white/10`}>Review company</button>
                   </div>
                 </div>
-                {activityCompanyId === company.id && <div className="mt-4"><ProspectingActivityPanel entityType="company" entityId={company.id} entityLabel={company.company_name} optedOut={company.opted_out} onUpdated={refreshWorkspace} onClose={() => setActivityCompanyId(null)} /></div>}
+                {activityCompanyId === company.id && <div className="mt-4"><ProspectingActivityPanel entityType="company" entityId={company.id} entityLabel={company.company_name} optedOut={company.opted_out} canGenerateDraft={company.review_status === "approved" && company.fit_status === "fit" && Boolean(company.recommended_offer && company.business_email && company.business_email_source_url)} onUpdated={refreshWorkspace} onClose={() => setActivityCompanyId(null)} /></div>}
                 {editingCompanyId === company.id && companyDraft && (
                   <form onSubmit={(event) => void saveCompanyReview(event)} className="mt-4 grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2">
                     <Field label="Company name"><input required value={companyDraft.company_name} onChange={(event) => setCompanyDraft({ ...companyDraft, company_name: event.target.value })} className={inputClass} /></Field>
@@ -576,6 +588,7 @@ export function ProspectingCampaignWorkspace({ sources, onUpdated }: { sources: 
                     <Field label="Company review"><select value={companyDraft.review_status} onChange={(event) => setCompanyDraft({ ...companyDraft, review_status: event.target.value as Company["review_status"] })} className={inputClass}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></Field>
                     <Field label="Fit review"><select value={companyDraft.fit_status} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_status: event.target.value as Company["fit_status"] })} className={inputClass}><option value="pending">Pending</option><option value="fit">Fit</option><option value="not_fit">Not fit</option></select></Field>
                     <Field label="Fit score (0–100)"><input inputMode="numeric" value={companyDraft.fit_score} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_score: event.target.value })} className={inputClass} /></Field>
+                    <Field label="Best-fitting PEGTech offer"><select value={companyDraft.recommended_offer} onChange={(event) => setCompanyDraft({ ...companyDraft, recommended_offer: event.target.value })} className={inputClass}><option value="">Not determined</option><option value="web_development">Web Development</option><option value="mobile_apps">Mobile Apps</option><option value="digital_marketing">Digital Marketing</option><option value="ai_solutions">AI Solutions</option></select></Field>
                     <Field label="Review note"><input required={companyDraft.review_status !== "pending" || companyDraft.opted_out} value={companyDraft.review_note} onChange={(event) => setCompanyDraft({ ...companyDraft, review_note: event.target.value })} className={inputClass} /></Field>
                     <div className="sm:col-span-2"><Field label="Fit rationale"><textarea rows={2} value={companyDraft.fit_notes} onChange={(event) => setCompanyDraft({ ...companyDraft, fit_notes: event.target.value })} className={inputClass} /></Field></div>
                     <div className="sm:col-span-2"><Confirm checked={companyDraft.opted_out} disabled={company.opted_out} onChange={(checked) => setCompanyDraft({ ...companyDraft, opted_out: checked })}>Mark company as opted out. Its published business contacts, linked people, and their known work channels will be suppressed locally; this cannot be reversed here.</Confirm></div>

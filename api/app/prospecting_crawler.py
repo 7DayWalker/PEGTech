@@ -49,6 +49,7 @@ _EMAIL_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
 )
+_PUBLIC_TEXT_PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s()./-]{6,}\d(?!\w)")
 
 
 class CrawlError(Exception):
@@ -99,6 +100,8 @@ class ParsedPage:
     businesses: list[ParsedBusiness]
     contacts: list[PageContact]
     content_sha256: str
+    description: Optional[str] = None
+    evidence_text: Optional[str] = None
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -676,11 +679,24 @@ def parse_html_page(
             business_email=business.business_email or (sorted(visible_emails)[0] if visible_emails else None),
             business_phone=business.business_phone or (tel_candidates[0] if tel_candidates else None),
         )
+    # Keep only a short transient evidence excerpt for deterministic offer-fit
+    # triage. It is never saved as a page dump. Remove structured contact names
+    # and explicit email/phone strings before the excerpt is handed to triage.
+    evidence_text = " ".join(parser.text_parts)
+    evidence_text = _EMAIL_RE.sub("[email redacted]", evidence_text)
+    evidence_text = _PUBLIC_TEXT_PHONE_RE.sub("[phone redacted]", evidence_text)
+    for contact in contacts:
+        if contact.full_name and len(contact.full_name) >= 3:
+            evidence_text = re.sub(re.escape(contact.full_name), "[contact name redacted]", evidence_text, flags=re.I)
+    evidence_text = " ".join(evidence_text.split())[:6000] or None
+
     return ParsedPage(
         title=title,
         businesses=businesses,
         contacts=contacts,
         content_sha256=sha256(body).hexdigest(),
+        description=_plain_text(parser.description, 1200),
+        evidence_text=evidence_text,
     )
 
 

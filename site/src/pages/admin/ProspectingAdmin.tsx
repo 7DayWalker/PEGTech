@@ -95,6 +95,9 @@ type Prospect = {
   company_domain?: string | null;
   company_city?: string | null;
   company_country_code?: string | null;
+  company_review_status?: "pending" | "approved" | "rejected" | null;
+  company_fit_status?: "pending" | "fit" | "not_fit" | null;
+  company_recommended_offer?: "web_development" | "mobile_apps" | "digital_marketing" | "ai_solutions" | null;
   profile_url?: string | null;
   source_urls: string[];
   source_evidence?: string | null;
@@ -119,6 +122,7 @@ type Run = {
   prospects_staged: number;
   companies_staged?: number;
   suppressed_skipped: number;
+  duplicates_skipped?: number;
   status: string;
   robots_status?: string | null;
   error?: string | null;
@@ -1015,7 +1019,7 @@ export function ProspectingAdmin() {
                       <span className="font-medium text-white">{run.source_label || `Source ${run.source_id}`}</span>
                       <Badge variant={run.status === "complete" ? "success" : run.status === "queued" || run.status === "running" || run.status.includes("blocked") ? "warning" : "default"}>{run.status}</Badge>
                     </div>
-                    <p className="mt-1 text-xs text-slate-400">{dateLabel(run.created_at)} · {run.segment_id ? (segmentOptions.find((segment) => segment.id === run.segment_id)?.name || "Segment assigned") : "Unassigned"} · {run.pages_fetched}/{run.pages_requested} pages · {run.companies_staged ?? 0} new businesses · {run.prospects_staged} named contacts · {run.suppressed_skipped} suppressed</p>
+                    <p className="mt-1 text-xs text-slate-400">{dateLabel(run.created_at)} · {run.segment_id ? (segmentOptions.find((segment) => segment.id === run.segment_id)?.name || "Segment assigned") : "Unassigned"} · {run.pages_fetched}/{run.pages_requested} pages · {run.companies_staged ?? 0} new businesses · {run.prospects_staged} named contacts · {run.duplicates_skipped || 0} CRM duplicates skipped · {run.suppressed_skipped} suppressed</p>
                     {run.error && <p className="mt-1 text-xs text-amber-200">{run.error}</p>}
                     <ul className="mt-2 space-y-1 break-all text-xs text-slate-500">{run.page_urls.map((url) => <li key={url}>{url}</li>)}</ul>
                   </div>
@@ -1090,7 +1094,7 @@ export function ProspectingAdmin() {
           )}
         </Card>
 
-        {selectedActivityProspect && <ProspectingActivityPanel entityType="person" entityId={selectedActivityProspect.id} entityLabel={[selectedActivityProspect.full_name, selectedActivityProspect.company_name].filter(Boolean).join(" · ") || `Person #${selectedActivityProspect.id}`} optedOut={selectedActivityProspect.opted_out} onUpdated={() => void load()} onClose={() => setActivityProspectId(null)} />}
+        {selectedActivityProspect && <ProspectingActivityPanel entityType="person" entityId={selectedActivityProspect.id} entityLabel={[selectedActivityProspect.full_name, selectedActivityProspect.company_name].filter(Boolean).join(" · ") || `Person #${selectedActivityProspect.id}`} optedOut={selectedActivityProspect.opted_out} canGenerateDraft={selectedActivityProspect.review_status === "approved" && selectedActivityProspect.fit_status === "fit" && selectedActivityProspect.company_review_status === "approved" && selectedActivityProspect.company_fit_status === "fit" && Boolean(selectedActivityProspect.company_recommended_offer && selectedActivityProspect.email && selectedActivityProspect.email_source_url)} onUpdated={() => void load()} onClose={() => setActivityProspectId(null)} />}
 
         <div className="grid gap-6 xl:grid-cols-2">
           <Card>

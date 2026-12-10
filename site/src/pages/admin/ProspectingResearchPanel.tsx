@@ -9,6 +9,15 @@ import { useToast } from "../../lib/Toast";
 const inputClass = "w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-400 focus:outline-none";
 const buttonClass = "inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-40";
 
+const TARGET_MARKETS = [
+  { id: "port-harcourt", label: "Port Harcourt, Nigeria", market: "Port Harcourt", countryCode: "NG" },
+  { id: "lagos", label: "Lagos, Nigeria", market: "Lagos", countryCode: "NG" },
+  { id: "abuja", label: "Abuja, Nigeria", market: "Abuja", countryCode: "NG" },
+  { id: "us", label: "United States · country-wide", market: "United States", countryCode: "US" },
+  { id: "uk", label: "United Kingdom · country-wide", market: "United Kingdom", countryCode: "GB" },
+] as const;
+const BUSINESS_CATEGORIES = ["Professional services", "Healthcare clinics", "Education providers", "Hospitality", "Restaurants", "Retail and e-commerce", "Real estate", "Logistics", "Home services", "Beauty and wellness", "Manufacturing", "Financial services"];
+
 type SegmentOption = {
   id: number;
   name: string;
@@ -50,6 +59,7 @@ type DiscoveryRun = {
   companies_staged: number;
   prospects_staged: number;
   suppressed_skipped: number;
+  duplicates_skipped?: number;
   status: string;
   error?: string | null;
 };
@@ -111,8 +121,12 @@ export function ProspectingResearchPanel({
   const approvedSources = useMemo(() => sources.filter((item) => item.status === "approved" && item.use_permitted), [sources]);
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [businessType, setBusinessType] = useState("");
-  const [market, setMarket] = useState("Lagos");
-  const [countryCode, setCountryCode] = useState("NG");
+  const [marketId, setMarketId] = useState<(typeof TARGET_MARKETS)[number]["id"] | "custom">("lagos");
+  const [customMarket, setCustomMarket] = useState("");
+  const [customCountryCode, setCustomCountryCode] = useState("NG");
+  const selectedMarket = TARGET_MARKETS.find((item) => item.id === marketId) || TARGET_MARKETS[1];
+  const market = marketId === "custom" ? customMarket.trim() : selectedMarket.market;
+  const countryCode = marketId === "custom" ? customCountryCode.trim().toUpperCase() : selectedMarket.countryCode;
   const [serviceNeed, setServiceNeed] = useState("");
   const [segmentId, setSegmentId] = useState("");
   const [response, setResponse] = useState<DiscoveryResponse | null>(null);
@@ -179,9 +193,9 @@ export function ProspectingResearchPanel({
     <Card className="border-emerald-400/20 bg-emerald-500/[0.035]">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">PEGTech lead workflow</p>
-          <h2 className="mt-1 text-xl font-bold text-white">Find businesses & stage useful contacts</h2>
-          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search any business category by location. Flexible mode can inspect safe public search-result pages without prior host approval; approved-only mode uses the exact-host catalog. Staff still verify evidence before manual follow-up.</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">PEGTech business research</p>
+          <h2 className="mt-1 text-xl font-bold text-white">Find businesses, verify fit, prepare drafts</h2>
+          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search business websites and public business listings in PEGTech's five target markets—not job boards or personal profiles. The workflow deduplicates against the CRM, records page-cited signals for web development, mobile apps, digital marketing, or AI Solutions, and keeps every record pending human review.</p>
         </div>
         <Badge variant={status?.web_search_ready && status.crawl_enabled ? "success" : "warning"}>
           {status?.web_search_ready && status.crawl_enabled ? `Search ready · ${status.web_search_provider}` : "Search / inspection needs setup"}
@@ -201,25 +215,35 @@ export function ProspectingResearchPanel({
 
       <form onSubmit={(event) => void searchAndStage(event)} className="mt-5 grid gap-3 lg:grid-cols-6">
         <label className="block lg:col-span-2">
-          <span className="mb-1 block text-xs font-medium text-slate-300">Business category</span>
-          <input required minLength={2} maxLength={120} value={businessType} onChange={(event) => setBusinessType(event.target.value)} className={inputClass} placeholder="Barbers, cleaning, roofing, HVAC, interior decor…" />
+          <span className="mb-1 block text-xs font-medium text-slate-300">Business category / industry</span>
+          <input list="pegtech-business-categories" required minLength={2} maxLength={120} value={businessType} onChange={(event) => setBusinessType(event.target.value)} className={inputClass} placeholder="Clinics, logistics, restaurants, SaaS…" />
+          <datalist id="pegtech-business-categories">{BUSINESS_CATEGORIES.map((item) => <option value={item} key={item} />)}</datalist>
         </label>
         <label className="block lg:col-span-2">
-          <span className="mb-1 block text-xs font-medium text-slate-300">Location / market</span>
-          <input required minLength={2} maxLength={120} value={market} onChange={(event) => setMarket(event.target.value)} className={inputClass} placeholder="Lagos, Ikeja, Abuja, London…" />
+          <span className="mb-1 block text-xs font-medium text-slate-300">Target market</span>
+          <select value={marketId} onChange={(event) => setMarketId(event.target.value as typeof marketId)} className={inputClass}>
+            {TARGET_MARKETS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            <option value="custom">Custom market / country</option>
+          </select>
         </label>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-slate-300">Country · ISO-2</span>
-          <input required minLength={2} maxLength={2} value={countryCode} onChange={(event) => setCountryCode(event.target.value.toUpperCase())} className={inputClass} placeholder="NG" autoCapitalize="characters" />
-        </label>
-        <label className="block lg:col-span-3">
-          <span className="mb-1 block text-xs font-medium text-slate-300">Optional service need or search focus</span>
-          <input maxLength={200} value={serviceNeed} onChange={(event) => setServiceNeed(event.target.value)} className={inputClass} placeholder="For example: online bookings, website redesign, app or digital marketing" />
+        {marketId === "custom" && <>
+          <label className="block lg:col-span-2">
+            <span className="mb-1 block text-xs font-medium text-slate-300">Location / market</span>
+            <input required minLength={2} maxLength={120} value={customMarket} onChange={(event) => setCustomMarket(event.target.value)} className={inputClass} placeholder="Keep using your existing city or region input" />
+          </label>
+          <label className="block lg:col-span-2">
+            <span className="mb-1 block text-xs font-medium text-slate-300">Country · ISO-2</span>
+            <input required minLength={2} maxLength={2} value={customCountryCode} onChange={(event) => setCustomCountryCode(event.target.value.toUpperCase())} className={inputClass} placeholder="NG" autoCapitalize="characters" />
+          </label>
+        </>}
+        <label className="block lg:col-span-2">
+          <span className="mb-1 block text-xs font-medium text-slate-300">Optional business signal to look for</span>
+          <input maxLength={200} value={serviceNeed} onChange={(event) => setServiceNeed(event.target.value)} className={inputClass} placeholder="Online bookings, repeat enquiries, app workflows…" />
         </label>
         <label className="block lg:col-span-2">
           <span className="mb-1 block text-xs font-medium text-slate-300">Optional campaign / ICP</span>
           <select value={segmentId} onChange={(event) => setSegmentId(event.target.value)} className={inputClass}>
-            <option value="">No ICP — search by category</option>
+            <option value="">No ICP — search by business category</option>
             {activeSegments.map((segment) => <option key={segment.id} value={segment.id}>{segment.name} · Priority {segment.priority_rank}</option>)}
           </select>
         </label>
@@ -230,7 +254,7 @@ export function ProspectingResearchPanel({
             <option value="approved_only">Approved sources only</option>
           </select>
         </label>
-        <div className="flex items-end lg:col-span-1">
+        <div className="flex items-end lg:col-span-2">
           <button disabled={loading || !canSearch} className={`${buttonClass} w-full bg-emerald-600 text-white hover:bg-emerald-500`}>
             {loading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
             {loading ? "Searching…" : "Find & stage"}
@@ -238,7 +262,7 @@ export function ProspectingResearchPanel({
         </div>
       </form>
 
-      <p className="mt-3 text-xs leading-5 text-slate-500">A staff-triggered search queues bounded HTTPS page inspection, structured extraction, deduplication, suppression checks and pending records. Flexible mode does not require prior host approval; strict mode limits inspection to approved hosts. No unattended schedule is enabled. Staff must check cited business/contact evidence before manual follow-up. No email, phone call, message, or meeting is sent or scheduled.</p>
+      <p className="mt-3 text-xs leading-5 text-slate-500">A staff-triggered, business-only search queues bounded HTTPS inspection, structured extraction, CRM and prospect deduplication, suppression checks, and pending records. Offer matches are evidence-backed hypotheses with citations—not proof of buying intent. Flexible mode still checks robots.txt, public IPs, size and host limits; approved-only mode restricts inspection to approved hosts. Nothing runs unattended. Staff must verify the evidence, fit, recipient, and applicable outreach rules. This dashboard only saves drafts: it never sends or schedules email, calls, messages, or meetings.</p>
 
       {response && (
         <section className="mt-5 border-t border-white/10 pt-4">
@@ -258,7 +282,7 @@ export function ProspectingResearchPanel({
             <div className="mt-3 grid gap-2 md:grid-cols-2">
               {response.runs.map((run) => <div key={run.id} className="rounded-xl border border-white/10 bg-slate-950/40 p-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-slate-200">Run #{run.id} · {run.source_label || "Source host"}</strong><Badge variant={run.status === "queued" || run.status === "running" ? "accent" : "default"}>{run.status}</Badge></div>
-                <p className="mt-1 text-slate-400">{run.pages_requested} page(s) requested · {run.companies_staged} new business(es) staged · {run.prospects_staged} named contact(s) staged</p>
+                <p className="mt-1 text-slate-400">{run.pages_requested} page(s) requested · {run.companies_staged} new business(es) staged · {run.prospects_staged} named contact(s) staged · {run.duplicates_skipped || 0} CRM duplicate(s) skipped</p>
               </div>)}
             </div>
           )}

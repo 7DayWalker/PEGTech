@@ -28,6 +28,7 @@ type Props = {
   entityId: number;
   entityLabel: string;
   optedOut?: boolean;
+  canGenerateDraft?: boolean;
   onUpdated?: () => void;
   onClose?: () => void;
 };
@@ -55,7 +56,7 @@ function titleFor(type: ActivityType) {
   return "Add an internal note";
 }
 
-export function ProspectingActivityPanel({ entityType, entityId, entityLabel, optedOut = false, onUpdated, onClose }: Props) {
+export function ProspectingActivityPanel({ entityType, entityId, entityLabel, optedOut = false, canGenerateDraft = false, onUpdated, onClose }: Props) {
   const { show } = useToast();
   const [items, setItems] = useState<Activity[]>([]);
   const [suppressed, setSuppressed] = useState(optedOut);
@@ -126,6 +127,24 @@ export function ProspectingActivityPanel({ entityType, entityId, entityLabel, op
     }
   };
 
+  const generateDraft = async () => {
+    setBusy(true);
+    try {
+      await readResponse<Activity>(await api.post("/api/admin/prospecting/drafts/generate", {
+        entity_type: entityType,
+        entity_id: entityId,
+        channel: "email",
+      }), "Could not generate a cold-email draft.");
+      await load();
+      onUpdated?.();
+      show("Cold-email draft saved for staff review. Nothing was sent or scheduled.", "success");
+    } catch (error) {
+      show(error instanceof Error ? error.message : "Could not generate a cold-email draft.", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const updateStatus = async (item: Activity, status: string) => {
     setBusy(true);
     try {
@@ -171,9 +190,11 @@ export function ProspectingActivityPanel({ entityType, entityId, entityLabel, op
 
       {blocked && <p className="mt-3 rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3 text-xs text-amber-100">This record is opted out or suppressed. New tasks, drafts and contact attempts are disabled; you may add an internal note.</p>}
 
+      {!canGenerateDraft && !blocked && <p className="mt-3 rounded-xl border border-white/10 bg-white/[0.025] p-3 text-xs text-slate-400">Cold-email drafts unlock after staff approves the cited business/contact evidence, marks the record fit, selects a PEGTech offer, and verifies a publicly listed work email.</p>}
       <div className="mt-4 flex flex-wrap gap-2">
+        <button disabled={busy || blocked || !canGenerateDraft} onClick={() => void generateDraft()} className={`${buttonClass} bg-emerald-600 text-white hover:bg-emerald-500`}><MessageSquareText size={14} /> Generate cold email</button>
         <button disabled={busy || blocked} onClick={() => begin("task")} className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-500`}><Plus size={14} /> New task</button>
-        <button disabled={busy || blocked} onClick={() => begin("draft")} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}><MessageSquareText size={14} /> Draft message</button>
+        <button disabled={busy || blocked || !canGenerateDraft} onClick={() => begin("draft")} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}><MessageSquareText size={14} /> Write draft</button>
         <button disabled={busy || blocked} onClick={() => begin("contact_attempt")} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}><Clock3 size={14} /> Log contact</button>
         <button disabled={busy} onClick={() => begin("note")} className={`${buttonClass} border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10`}><StickyNote size={14} /> Add note</button>
       </div>

@@ -1118,6 +1118,13 @@ class ProspectingBusinessDiscoveryIn(BaseModel):
         return value
 
 
+class ProspectingDraftGenerateIn(BaseModel):
+    """Request to save one reviewed, draft-only email; never a send command."""
+    entity_type: Literal["company", "person"]
+    entity_id: int = Field(ge=1)
+    channel: Literal["email"] = "email"
+
+
 class ProspectingActivityCreate(BaseModel):
     entity_type: Literal["company", "person"]
     entity_id: int = Field(ge=1)
@@ -1525,6 +1532,7 @@ class ProspectCompanyReviewIn(BaseModel):
     fit_status: Optional[Literal["pending", "fit", "not_fit"]] = None
     fit_score: Optional[int] = Field(None, ge=0, le=100)
     fit_notes: Optional[str] = Field(None, max_length=4000)
+    recommended_offer: Optional[Literal["web_development", "mobile_apps", "digital_marketing", "ai_solutions"]] = None
     opted_out: Optional[bool] = None
 
     @field_validator("company_name", "company_domain", "industry", "description", "city", "region", "source_evidence", "review_note", "fit_notes")
