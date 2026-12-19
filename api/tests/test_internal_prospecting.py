@@ -1942,7 +1942,7 @@ def test_generated_drafts_require_review_and_only_save_an_unscheduled_local_draf
         "business_email_source_url": source_url,
         "business_email_publication_confirmed": True,
         "source_urls": [source_url],
-        "source_evidence": "The cited page lists the business, its booking workflow, and the published business inbox.",
+        "source_evidence": "The cited page describes a promotional-video need and lists the published business inbox.",
     })
     assert created.status_code == 201, created.text
     company = created.json()
@@ -1957,11 +1957,11 @@ def test_generated_drafts_require_review_and_only_save_an_unscheduled_local_draf
         "review_note": "Verified the cited business page and published work inbox.",
         "fit_status": "fit",
         "fit_score": 82,
-        "fit_notes": "The public page describes online appointments; web development is a hypothesis to validate.",
-        "recommended_offer": "web_development",
+        "fit_notes": "The public page describes a promotional-video need; scope remains to be agreed.",
+        "recommended_offer": "ai_video_production",
     })
     assert reviewed.status_code == 200, reviewed.text
-    assert reviewed.json()["recommended_offer"] == "web_development"
+    assert reviewed.json()["recommended_offer"] == "ai_video_production"
     assert reviewed.json()["research_evidence"] == []
 
     calls = []
@@ -1982,7 +1982,7 @@ def test_generated_drafts_require_review_and_only_save_an_unscheduled_local_draf
     assert draft["recipient"] == "hello@draft-ready.example"
     assert draft["automated_outreach"] is False
     assert draft["body_text"] == "A reviewed draft only."
-    assert calls[0]["recommended_offer"] == "web_development"
+    assert calls[0]["recommended_offer"] == "ai_video_production"
     assert calls[0]["source_urls"] == [source_url]
     history = client.get(
         f"/api/admin/prospecting/activities?entity_type=company&entity_id={company['id']}",

@@ -23,6 +23,11 @@ _OFFER_DESCRIPTIONS = {
     "mobile_apps": "iOS and Android apps designed around customer-facing or internal workflows",
     "digital_marketing": "SEO, content strategy, and campaign support with agreed goals and measurement",
     "ai_solutions": "AI agents and workflow automation tailored to business processes",
+    "ai_video_production": "AI-assisted promotional videos and product stories, with deliverables and review agreed around the project brief and authorized brand assets",
+}
+
+_OFFER_SUBJECT_PREFIXES = {
+    "ai_video_production": "An AI video production idea",
 }
 
 _SYSTEM = (
@@ -32,7 +37,9 @@ _SYSTEM = (
     "a relationship, prior conversation, metrics, outcomes, case studies, technical problems, buying intent, or claims "
     "that PEGTech has already performed work. Do not state or imply that an absence from a source proves a business "
     "does not have something. If evidence is only a broad operational signal, phrase the offer as a question or "
-    "possibility, not a diagnosis. Introduce PEGTech and the one selected service; no generic multi-service pitch. "
+    "possibility, not a diagnosis. For AI video offers, do not promise specific performance, duration, licensing, quality, "
+    "or use of a business's assets or people's likenesses unless that scope and permission are explicitly provided. "
+    "Introduce PEGTech and the one selected service; no generic multi-service pitch. "
     "Keep it under 110 words, use a plain text body, include a low-pressure permission question, and make it easy to "
     "decline or opt out. Avoid false urgency, exaggerated promises, legal-compliance claims, and attachments. Return only "
     'JSON: {"subject":"...","body":"..."}.'
@@ -85,7 +92,8 @@ def _fallback_draft(
             if quote:
                 break
     service = _OFFER_DESCRIPTIONS[offer]
-    subject = f"A {OFFER_LABELS[offer].lower()} idea for {company}"[:255]
+    subject_prefix = _OFFER_SUBJECT_PREFIXES.get(offer) or f"A {OFFER_LABELS[offer].lower()} idea"
+    subject = f"{subject_prefix} for {company}"[:255]
     if quote:
         body = (
             f"{greeting}\n\n"

@@ -97,7 +97,7 @@ type Prospect = {
   company_country_code?: string | null;
   company_review_status?: "pending" | "approved" | "rejected" | null;
   company_fit_status?: "pending" | "fit" | "not_fit" | null;
-  company_recommended_offer?: "web_development" | "mobile_apps" | "digital_marketing" | "ai_solutions" | null;
+  company_recommended_offer?: "web_development" | "mobile_apps" | "digital_marketing" | "ai_solutions" | "ai_video_production" | null;
   profile_url?: string | null;
   source_urls: string[];
   source_evidence?: string | null;

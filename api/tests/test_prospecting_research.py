@@ -166,3 +166,47 @@ def test_research_quotes_redact_public_contact_details():
     assert "info@example.test" not in fit.evidence[0]["quote"]
     assert "555 123 4567" not in fit.evidence[0]["quote"]
     assert fit.evidence[0]["source_url"] == "https://example.test/"
+
+
+def test_ai_video_fit_requires_and_cites_a_public_video_signal():
+    fit = research_business_offer_fit(
+        page_url="https://northside.example/news/seasonal-menu",
+        source_type="official_business_website",
+        company_description="We are looking for a promotional video for our new seasonal menu.",
+        company_industry="Restaurant",
+        company_website_url="https://northside.example",
+    )
+
+    assert fit.recommended_offer == "ai_video_production"
+    assert fit.confidence == "high"
+    assert fit.evidence[0]["quote"] == "We are looking for a promotional video for our new seasonal menu."
+    assert fit.evidence[0]["source_url"] == "https://northside.example/news/seasonal-menu"
+    assert "not confirmation" in fit.fit_notes
+
+
+def test_ai_video_draft_fallback_uses_only_the_selected_offer_citation(monkeypatch):
+    monkeypatch.setattr(ai_client, "ai_status", lambda: {"ready": False})
+    drafted = generate_cold_email_draft(
+        company_name="Northside Bakery",
+        contact_name=None,
+        job_title=None,
+        city="Lagos",
+        country_code="NG",
+        industry="Bakery",
+        description="A Lagos bakery.",
+        source_evidence=None,
+        fit_notes=None,
+        recommended_offer="ai_video_production",
+        research_evidence=[{
+            "offer": "ai_video_production",
+            "quote": "We are looking for a promotional video for our new seasonal menu.",
+            "signal": "A cited video project need.",
+            "source_url": "https://northside.example/news/seasonal-menu",
+        }],
+        source_urls=["https://northside.example/news/seasonal-menu"],
+    )
+
+    assert drafted["subject"].startswith("An AI video production idea")
+    assert "AI-assisted promotional videos" in drafted["body"]
+    assert "promotional video for our new seasonal menu" in drafted["body"]
+    assert "no problem" in drafted["body"].lower()

@@ -17,6 +17,7 @@ OFFER_LABELS = {
     "mobile_apps": "Mobile Apps",
     "digital_marketing": "Digital Marketing",
     "ai_solutions": "AI Solutions",
+    "ai_video_production": "AI Video Production",
 }
 
 # Higher scores are reserved for explicit requests or an evident service gap.
@@ -39,6 +40,10 @@ _SIGNAL_RULES: dict[str, list[tuple[re.Pattern[str], int, str]]] = {
         (re.compile(r"\b(?:need|needs|seeking|looking for|want|wants|requesting)\b.{0,90}\b(?:AI|artificial intelligence|automation|automate|chatbot|workflow automation)\b", re.I), 95, "The public page appears to state a direct AI or automation need."),
         (re.compile(r"\b(?:manual|repetitive|high[- ]volume)\b.{0,70}\b(?:process|workflow|enquir(?:y|ies)|booking|customer support|data entry|calls?)\b", re.I), 72, "The public page describes a potentially repetitive business workflow that could merit an automation discussion."),
         (re.compile(r"\b(?:AI assistant|AI agent|artificial intelligence|chatbot|workflow automation|automate customer|automated customer service)\b", re.I), 55, "The public page mentions AI or automation; this is not proof of buying intent."),
+    ],
+    "ai_video_production": [
+        (re.compile(r"\b(?:need|needs|seeking|looking for|want|wants|requesting|commissioning|planning)\b.{0,100}\b(?:videos?|films?|reels?|commercials?|adverts?|advertisements?)\b", re.I), 95, "The public page appears to state a direct video-production need."),
+        (re.compile(r"\b(?:video production|promotional video|promo video|product video|brand film|commercial video|video ad(?:s)?|video advert(?:s)?|short[- ]form video|social(?: media)? video|reels?)\b", re.I), 58, "The public page mentions promotional or branded video content; this is a possible fit, not confirmed demand."),
     ],
 }
 
@@ -146,7 +151,7 @@ def research_business_offer_fit(
             confidence="low",
             fit_score=None,
             fit_notes=(
-                "No specific website, mobile-app, marketing, or automation signal was found in the inspected business text. "
+                "No specific website, mobile-app, marketing, AI-video, or automation signal was found in the inspected business text. "
                 "Treat service fit as unknown and gather stronger public evidence before qualifying or drafting."
             ),
             evidence=[],

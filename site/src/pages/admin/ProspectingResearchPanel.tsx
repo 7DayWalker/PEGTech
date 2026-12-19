@@ -195,7 +195,7 @@ export function ProspectingResearchPanel({
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">PEGTech business research</p>
           <h2 className="mt-1 text-xl font-bold text-white">Find businesses, verify fit, prepare drafts</h2>
-          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search business websites and public business listings in PEGTech's five target markets—not job boards or personal profiles. The workflow deduplicates against the CRM, records page-cited signals for web development, mobile apps, digital marketing, or AI Solutions, and keeps every record pending human review.</p>
+          <p className="mt-1 max-w-3xl text-sm text-slate-400">Search business websites and public business listings in PEGTech's five target markets—not job boards or personal profiles. The workflow deduplicates against the CRM, records page-cited signals for web development, mobile apps, digital marketing, AI Solutions, or AI video production, and keeps every record pending human review.</p>
         </div>
         <Badge variant={status?.web_search_ready && status.crawl_enabled ? "success" : "warning"}>
           {status?.web_search_ready && status.crawl_enabled ? `Search ready · ${status.web_search_provider}` : "Search / inspection needs setup"}
