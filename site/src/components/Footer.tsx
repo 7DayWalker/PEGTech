@@ -15,7 +15,7 @@ export function Footer() {
               <span>PEG<span className="text-gradient">Tech</span></span>
             </div>
             <p className="text-slate-400 text-sm leading-relaxed max-w-xs mt-3">
-              Web applications, mobile apps, AI solutions, and digital services
+              Web applications, mobile apps, AI solutions, AI video production, and digital services
               scoped for modern businesses.
             </p>
             <div className="mt-6 flex flex-col gap-3 text-sm">
@@ -43,6 +43,7 @@ export function Footer() {
               <li><Link to="/services#app" className="hover:text-white transition-colors">Mobile Apps</Link></li>
               <li><Link to="/services#ai" className="hover:text-white transition-colors">AI Solutions</Link></li>
               <li><Link to="/services#marketing" className="hover:text-white transition-colors">Digital Marketing</Link></li>
+              <li><Link to="/services#video" className="hover:text-white transition-colors">AI Video Production</Link></li>
               <li><Link to="/services#design" className="hover:text-white transition-colors">Brand & Design</Link></li>
             </ul>
           </div>

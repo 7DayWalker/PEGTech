@@ -17,6 +17,7 @@ import {
   Smartphone,
   Cpu,
   Megaphone,
+  Clapperboard,
   Palette,
   Settings,
   ArrowRight,
@@ -31,6 +32,7 @@ const HOME_SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: Re
   { id: "app", name: "Mobile Apps", desc: "Mobile apps scoped around customer-facing or internal workflows.", icon: Smartphone },
   { id: "ai", name: "AI Solutions", desc: "AI features and automations considered for your workflows, data, and project scope.", icon: Cpu },
   { id: "marketing", name: "Digital Marketing", desc: "SEO, content strategy, and campaign support with goals agreed for each engagement.", icon: Megaphone },
+  { id: "video", name: "AI Video Production", desc: "AI-assisted promotional videos and product stories, with the brief, authorized assets, deliverables, and review scoped per project.", icon: Clapperboard },
   { id: "design", name: "Brand & Design", desc: "Visual identity and UI/UX design aligned with your product and brand direction.", icon: Palette },
   { id: "consulting", name: "Tech Consulting", desc: "Technology strategy and architecture review scoped to your organization's needs.", icon: Settings },
 ];
@@ -61,7 +63,7 @@ const FEATURES = [
 ];
 
 export function Home() {
-  useTitle("PEGTech — Web Apps, AI & Digital Services for Modern Businesses");
+  useTitle("PEGTech — Web, Mobile, AI Video & Digital Services", "Web applications, mobile apps, AI solutions, AI-assisted video production, and digital services for growing businesses.");
 
   return (
     <div className="relative overflow-hidden">
@@ -80,8 +82,8 @@ export function Home() {
                 Grow faster.
               </h1>
               <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
-                Web applications, mobile apps, AI solutions, and digital marketing — built
-                for growing businesses. From early planning through launch.
+                Web applications, mobile apps, AI solutions, digital marketing, and AI-assisted video production —
+                scoped for growing businesses from planning through delivery.
               </p>
             </SectionHeader>
 
@@ -122,7 +124,7 @@ export function Home() {
               <Badge className="mb-4 inline-block">Our Expertise</Badge>
               <h2 className="text-balance">Digital services to support your growth</h2>
               <p className="mt-4 text-lg text-gray-400">
-                Web, mobile, AI, marketing, design, and consulting services scoped to
+                Web, mobile, AI, video, marketing, design, and consulting services scoped to
                 the needs of each business and engagement.
               </p>
             </SectionHeader>

@@ -120,6 +120,11 @@ export const SERVICES = [
     icon: "megaphone",
   },
   {
+    name: "AI Video Production",
+    description: "AI-assisted promotional video ads, product stories, and social-ready short-form content, scoped to each project's brief and authorized assets.",
+    icon: "clapperboard",
+  },
+  {
     name: "Brand & Design",
     description: "Visual identity and UI/UX design aligned with your product and brand direction.",
     icon: "palette",
@@ -135,7 +140,7 @@ export const SERVICES = [
 export const FAQS = [
   {
     q: "What services does PEGTech offer?",
-    a: "PEGTech works on web applications, mobile apps, AI solutions, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement.",
+    a: "PEGTech works on web applications, mobile apps, AI solutions, AI-assisted video production, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement.",
   },
   {
     q: "How long does a typical project take?",

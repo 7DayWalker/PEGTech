@@ -41,12 +41,14 @@ def public_client(monkeypatch):
     engine.dispose()
 
 
-def test_public_services_include_mobile_apps(public_client):
+def test_public_services_include_mobile_apps_and_ai_video_production(public_client):
     client, _ = public_client
     response = client.get("/api/public/services")
 
     assert response.status_code == 200
-    assert "Mobile Apps" in {item["name"] for item in response.json()}
+    service_names = {item["name"] for item in response.json()}
+    assert "Mobile Apps" in service_names
+    assert "AI Video Production" in service_names
 
 
 def test_contact_enquiry_uses_the_implemented_public_route(public_client):

@@ -14,6 +14,7 @@ import {
   Smartphone,
   Cpu,
   Megaphone,
+  Clapperboard,
   Palette,
   Settings,
   Headset,
@@ -61,6 +62,13 @@ const SERVICES: Array<{ id: ServiceId; name: string; desc: string; icon: string;
     features: ["SEO audits", "Content strategy", "Paid campaigns", "Analytics & reporting"],
   },
   {
+    id: "video",
+    name: "AI Video Production",
+    desc: "AI-assisted promotional video ads, product stories, and social-ready short-form content, with creative direction and review scoped around your brief and authorized brand assets.",
+    icon: "Clapperboard",
+    features: ["Promotional video concepts", "Product and service storytelling", "Social-ready short-form edits", "Creative review and refinement"],
+  },
+  {
     id: "design",
     name: "Brand & Design",
     desc: "Visual identity and UI/UX design aligned with your audience, product, and brand direction.",
@@ -81,6 +89,7 @@ const ICON_MAP: Record<string, React.ElementType> = {
   Smartphone: Smartphone as React.ElementType,
   Cpu: Cpu as React.ElementType,
   Megaphone: Megaphone as React.ElementType,
+  Clapperboard: Clapperboard as React.ElementType,
   Palette: Palette as React.ElementType,
   Settings: Settings as React.ElementType,
 };
@@ -123,7 +132,7 @@ export function Services() {
               for growing businesses
             </h1>
             <p className="mt-6 text-lg text-gray-400 max-w-2xl mx-auto leading-relaxed reveal-up" style={{ animationDelay: "0.3s" }}>
-              Web, mobile, AI, marketing, design, and consulting for growing businesses.
+              Web, mobile, AI, video production, marketing, design, and consulting for growing businesses.
               Explore the services below or request a consultation to discuss your goals.
               Features shown are examples, not automatic inclusions; scope and availability are agreed for each engagement.
             </p>
@@ -140,6 +149,7 @@ export function Services() {
               return (
                 <Card
                   key={s.id}
+                  id={s.id}
                   hover
                   padding="lg"
                   className="group relative reveal-up"

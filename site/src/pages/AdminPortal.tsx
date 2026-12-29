@@ -193,6 +193,9 @@ export function AdminPortal() {
               <Link to="/admin/intake" className="btn-outline text-xs px-3 py-1.5">
                 <Mail size={14} /> Intake Inbox
               </Link>
+              <Link to="/admin/prospecting" className="btn-outline text-xs px-3 py-1.5">
+                <Sparkles size={14} /> Prospecting
+              </Link>
               <Link to="/admin/clients" className="btn-primary text-xs px-3 py-1.5">
                 + New Client
               </Link>

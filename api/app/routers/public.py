@@ -50,6 +50,7 @@ def list_services():
         {"name": "Mobile Apps", "description": "Mobile applications scoped to customer and business workflows", "icon": "smartphone"},
         {"name": "AI Solutions", "description": "AI agents, automation, and machine learning", "icon": "cpu"},
         {"name": "Digital Marketing", "description": "SEO, content, and campaign management", "icon": "megaphone"},
+        {"name": "AI Video Production", "description": "AI-assisted promotional videos, product stories, and social-ready short-form content, scoped to the project brief and approved assets", "icon": "clapperboard"},
         {"name": "Brand & Design", "description": "Visual identity and UI/UX design", "icon": "palette"},
         {"name": "Tech Consulting", "description": "Technology strategy and architecture", "icon": "headset"},
     ]
