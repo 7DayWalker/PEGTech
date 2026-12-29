@@ -51,6 +51,11 @@
     "title": "Data Deletion — PEGTech",
     "description": "Request deletion of personal information held by PEGTech."
   },
+  "/unsubscribe": {
+    "title": "Unsubscribe — PEGTech",
+    "description": "Opt out of PEGTech outreach and marketing communications.",
+    "noIndex": true
+  },
   "/signin": {
     "title": "Sign in — PEGTech",
     "description": "Sign in to your PEGTech staff or client account.",

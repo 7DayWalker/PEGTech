@@ -4,6 +4,8 @@ triggers automatic lead-stage-change notifications (email + WhatsApp) when
 a lead is opted in to the relevant channel.
 """
 from datetime import datetime
+from html import escape as html_escape
+import secrets
 from sqlalchemy.orm import Session
 from app import config, models
 from app import phone_utils
@@ -49,15 +51,54 @@ def _log(db: Session, **kwargs) -> models.MessageLog:
     return entry
 
 
+def _ensure_unsubscribe_token(db: Session, lead: models.Lead) -> str:
+    if not lead.unsubscribe_token:
+        lead.unsubscribe_token = secrets.token_urlsafe(32)
+        db.flush()
+    return lead.unsubscribe_token
+
+
+def _append_lead_compliance_footer(body_html: str, page_url: str) -> str:
+    address = html_escape(config.POSTAL_ADDRESS.strip()) if config.POSTAL_ADDRESS.strip() else ""
+    safe_page_url = html_escape(page_url, quote=True)
+    safe_policy_url = html_escape(f"{config.PUBLIC_SITE_URL}/privacy#opt-out", quote=True)
+    address_line = f"<br />{address}" if address else ""
+    footer = (
+        '<hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0 12px;" />'
+        '<p style="font-size:12px;color:#64748b;line-height:1.5;margin:0;">'
+        "You are receiving this message from <strong>PEGTech</strong> (PAUL EDISON LIMITED, RC 1833166) "
+        "regarding a business enquiry or relevant digital services for your business."
+        f"{address_line}<br />"
+        f'<a href="{safe_page_url}">Unsubscribe</a> &middot; '
+        f'<a href="{safe_policy_url}">Opt-out policy</a>'
+        "</p>"
+    )
+    return f"{body_html}\n{footer}"
+
+
 def send_lead_email(db: Session, lead: models.Lead, subject: str, body_html: str,
                      trigger: str = "manual", sent_by_id: int | None = None) -> models.MessageLog:
-    if not lead.email:
+    logged_body = body_html
+    if lead.opt_out:
+        result = {
+            "status": "skipped_opted_out",
+            "error": "Lead has opted out of outreach — email was not sent.",
+        }
+    elif not lead.email:
         result = {"status": "failed", "error": "Lead has no email address on file."}
     else:
-        result = send_email(lead.email, subject, body_html)
+        token = _ensure_unsubscribe_token(db, lead)
+        page_url = config.unsubscribe_page_url(token)
+        one_click_url = config.unsubscribe_one_click_url(token)
+        logged_body = _append_lead_compliance_footer(body_html, page_url)
+        headers = {
+            "List-Unsubscribe": f"<{one_click_url}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+        result = send_email(lead.email, subject, logged_body, headers=headers)
     return _log(
         db, channel="email", lead_id=lead.id, to_address=lead.email or "",
-        subject=subject, body=body_html, trigger=trigger,
+        subject=subject, body=logged_body, trigger=trigger,
         status=result["status"], provider_id=result.get("provider_id"),
         error=result.get("error"), sent_by_id=sent_by_id,
     )
@@ -162,7 +203,12 @@ def send_lead_whatsapp(db: Session, lead: models.Lead, message: str,
     out-of-window cold template send also requires a recorded opt-in,
     consent source, and timestamp; otherwise it is logged as skipped."""
     formatted_phone = phone_utils.to_e164(lead.phone, lead.country)
-    if not lead.phone:
+    if lead.opt_out:
+        result = {
+            "status": "skipped_opted_out",
+            "error": "Lead has opted out of outreach — WhatsApp message was not sent.",
+        }
+    elif not lead.phone:
         result = {"status": "failed", "error": "Lead has no phone number on file."}
     else:
         within_window = is_within_whatsapp_service_window(db, lead_id=lead.id)

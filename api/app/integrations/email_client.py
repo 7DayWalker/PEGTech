@@ -10,7 +10,7 @@ import httpx
 from app import config
 
 
-def send_email(to: str, subject: str, html: str) -> dict:
+def send_email(to: str, subject: str, html: str, headers: dict[str, str] | None = None) -> dict:
     """Send a transactional email via Resend. Returns a dict with at least
     a `status` key: "sent", "failed", or "skipped_not_configured"."""
     if not config.RESEND_API_KEY:
@@ -19,6 +19,15 @@ def send_email(to: str, subject: str, html: str) -> dict:
             "error": "RESEND_API_KEY is not set — email sending is disabled.",
         }
 
+    payload: dict = {
+        "from": config.PEGTECH_EMAIL_FROM,
+        "to": [to],
+        "subject": subject,
+        "html": html,
+    }
+    if headers:
+        payload["headers"] = headers
+
     try:
         resp = httpx.post(
             "https://api.resend.com/emails",
@@ -26,12 +35,7 @@ def send_email(to: str, subject: str, html: str) -> dict:
                 "Authorization": f"Bearer {config.RESEND_API_KEY}",
                 "Content-Type": "application/json",
             },
-            json={
-                "from": config.PEGTECH_EMAIL_FROM,
-                "to": [to],
-                "subject": subject,
-                "html": html,
-            },
+            json=payload,
             timeout=15,
         )
     except httpx.HTTPError as e:

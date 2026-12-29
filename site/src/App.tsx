@@ -10,6 +10,7 @@ import { FAQ } from "./pages/FAQ";
 import { Privacy } from "./pages/Privacy";
 import { Terms } from "./pages/Terms";
 import { DataDeletion } from "./pages/DataDeletion";
+import { Unsubscribe } from "./pages/Unsubscribe";
 import { Blog } from "./pages/Blog";
 import { Book } from "./pages/Book";
 import { Audit } from "./pages/Audit";
@@ -41,6 +42,7 @@ function App() {
             <Route path="/privacy" element={<Privacy />} />
             <Route path="/terms" element={<Terms />} />
             <Route path="/data-deletion" element={<DataDeletion />} />
+            <Route path="/unsubscribe" element={<Unsubscribe />} />
             <Route path="/blog" element={<Blog />} />
             <Route path="/book" element={<Book />} />
             <Route path="/audit" element={<Audit />} />

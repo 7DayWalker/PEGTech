@@ -3,6 +3,7 @@ PEGTech configuration — all settings from environment variables.
 """
 import os
 import time
+from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Per-process build tag: bumps on every restart
@@ -142,8 +143,25 @@ SITE_ANALYTICS_RETENTION_DAYS = int(os.getenv("SITE_ANALYTICS_RETENTION_DAYS", "
 NOTIFICATION_AUDIT_RETENTION_DAYS = int(os.getenv("NOTIFICATION_AUDIT_RETENTION_DAYS", "90"))
 
 # Compliance
-POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", "")
+DEFAULT_POSTAL_ADDRESS = (
+    "No. 5 Trans Woji Rd, St. Catherine Hospital Street, "
+    "Slaughter Road, Port Harcourt 500221, Rivers, Nigeria"
+)
+POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", DEFAULT_POSTAL_ADDRESS)
+PUBLIC_SITE_URL = os.getenv("PEGTECH_PUBLIC_SITE_URL", "https://pegtech-production.up.railway.app").rstrip("/")
 UNSUBSCRIBE_BASE_URL = os.getenv("UNSUBSCRIBE_BASE_URL", "")
+
+
+def unsubscribe_page_url(token: str) -> str:
+    """Browser-facing unsubscribe confirmation page URL for email footers."""
+    base = (UNSUBSCRIBE_BASE_URL or f"{PUBLIC_SITE_URL}/unsubscribe").strip().rstrip("/")
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}token={quote(token, safe='')}"
+
+
+def unsubscribe_one_click_url(token: str) -> str:
+    """RFC 8058 one-click POST endpoint URL for List-Unsubscribe headers."""
+    return f"{PUBLIC_SITE_URL}/api/public/unsubscribe/{quote(token, safe='')}"
 
 # Google Calendar real invite-sending (Phase 6) — closes the gap Phase 5
 # only defended against (an AI draft merely *claiming* an invite was sent).
