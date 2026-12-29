@@ -95,7 +95,14 @@ def send_lead_email(db: Session, lead: models.Lead, subject: str, body_html: str
             "List-Unsubscribe": f"<{one_click_url}>",
             "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
         }
-        result = send_email(lead.email, subject, logged_body, headers=headers)
+        result = send_email(
+            lead.email,
+            subject,
+            logged_body,
+            headers=headers,
+            from_address=config.OUTREACH_EMAIL_FROM or None,
+            reply_to=config.OUTREACH_REPLY_TO or None,
+        )
     return _log(
         db, channel="email", lead_id=lead.id, to_address=lead.email or "",
         subject=subject, body=logged_body, trigger=trigger,
