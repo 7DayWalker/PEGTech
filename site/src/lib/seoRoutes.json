@@ -1,11 +1,11 @@
 {
   "/": {
-    "title": "PEGTech — Web Apps, AI & Digital Services for Modern Businesses",
-    "description": "Web applications, mobile apps, AI solutions, and digital marketing for growing businesses. Explore PEGTech services and work."
+    "title": "PEGTech — Web, Mobile, AI Video & Digital Services",
+    "description": "Web applications, mobile apps, AI solutions, AI-assisted video production, and digital marketing for growing businesses. Explore PEGTech services and work."
   },
   "/services": {
     "title": "Services — PEGTech",
-    "description": "Explore PEGTech's web, mobile, AI, marketing, design, and technology consulting services for growing businesses."
+    "description": "Explore PEGTech's web, mobile, AI, AI video production, marketing, design, and technology consulting services for growing businesses."
   },
   "/work": {
     "title": "Our Work — PEGTech",
@@ -50,6 +50,11 @@
   "/data-deletion": {
     "title": "Data Deletion — PEGTech",
     "description": "Request deletion of personal information held by PEGTech."
+  },
+  "/unsubscribe": {
+    "title": "Unsubscribe — PEGTech",
+    "description": "Opt out of PEGTech outreach and marketing communications.",
+    "noIndex": true
   },
   "/signin": {
     "title": "Sign in — PEGTech",

@@ -3,6 +3,7 @@ PEGTech configuration — all settings from environment variables.
 """
 import os
 import time
+from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Per-process build tag: bumps on every restart
@@ -142,8 +143,57 @@ SITE_ANALYTICS_RETENTION_DAYS = int(os.getenv("SITE_ANALYTICS_RETENTION_DAYS", "
 NOTIFICATION_AUDIT_RETENTION_DAYS = int(os.getenv("NOTIFICATION_AUDIT_RETENTION_DAYS", "90"))
 
 # Compliance
-POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", "")
+DEFAULT_POSTAL_ADDRESS = (
+    "No. 5 Trans Woji Rd, St. Catherine Hospital Street, "
+    "Slaughter Road, Port Harcourt 500221, Rivers, Nigeria"
+)
+POSTAL_ADDRESS = os.getenv("POSTAL_ADDRESS", DEFAULT_POSTAL_ADDRESS)
+PUBLIC_SITE_URL = os.getenv("PEGTECH_PUBLIC_SITE_URL", "https://pegtech.co").rstrip("/")
 UNSUBSCRIBE_BASE_URL = os.getenv("UNSUBSCRIBE_BASE_URL", "")
+
+
+def unsubscribe_page_url(token: str) -> str:
+    """Browser-facing unsubscribe confirmation page URL for email footers."""
+    base = (UNSUBSCRIBE_BASE_URL or f"{PUBLIC_SITE_URL}/unsubscribe").strip().rstrip("/")
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}token={quote(token, safe='')}"
+
+
+def unsubscribe_one_click_url(token: str) -> str:
+    """RFC 8058 one-click POST endpoint URL for List-Unsubscribe headers."""
+    return f"{PUBLIC_SITE_URL}/api/public/unsubscribe/{quote(token, safe='')}"
+
+
+# PEGTech-owned public-web prospecting. Source management and manual review
+# are internal database operations; outbound network access is separately
+# disabled until deliberately enabled after sources are reviewed.
+def _enabled_flag(name: str) -> bool:
+    return os.getenv(name, "0").strip().lower() in {"1", "true", "yes"}
+
+
+PEGTECH_PROSPECTING_CRAWL_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_CRAWL_ENABLED")
+# Enables staff-triggered business searches; business discovery may queue safe
+# public result pages for the separately gated, bounded crawler. Keep disabled
+# until the owner/DPO and provider terms/data flow are reviewed.
+PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED = _enabled_flag("PEGTECH_PROSPECTING_WEB_SEARCH_ENABLED")
+# Selects the provider-specific API adapter; the generic key must belong to it.
+PROSPECTING_SEARCH_PROVIDER = os.getenv("PEGTECH_PROSPECTING_SEARCH_PROVIDER", "perplexity").strip().lower()
+PROSPECTING_SEARCH_API_KEY = os.getenv("PEGTECH_PROSPECTING_SEARCH_API_KEY", "")
+PROSPECTING_MAX_WEB_SEARCH_RESULTS = 12
+PROSPECTING_MAX_WEB_SEARCH_SNIPPET_TOKENS = 512
+PROSPECTING_WEB_SEARCH_TIMEOUT_SECONDS = 20
+PROSPECTING_MAX_WEB_SEARCHES_PER_STAFF_PER_HOUR = 5
+PROSPECTING_MAX_PAGES_PER_RUN = 5
+PROSPECTING_MAX_HTML_BYTES = 1_000_000
+PROSPECTING_HTTP_TIMEOUT_SECONDS = 5
+PROSPECTING_MIN_REQUEST_INTERVAL_SECONDS = 2
+PROSPECTING_MAX_ROBOTS_DELAY_SECONDS = 15
+# Zero disables prospecting-data purge outside production. Production refuses
+# to start until PEGTECH_PROSPECTING_RETENTION_DAYS has an owner-approved value.
+PROSPECTING_RETENTION_DAYS = int(os.getenv("PEGTECH_PROSPECTING_RETENTION_DAYS", "0"))
+# Positive values expire local suppression identifiers; -1 means explicitly
+# retained indefinitely; 0 means no owner/DPO decision has been configured.
+PROSPECTING_SUPPRESSION_RETENTION_DAYS = int(os.getenv("PEGTECH_PROSPECTING_SUPPRESSION_RETENTION_DAYS", "0"))
 
 # Google Calendar real invite-sending (Phase 6) — closes the gap Phase 5
 # only defended against (an AI draft merely *claiming* an invite was sent).
@@ -178,6 +228,10 @@ def validate_runtime_config() -> None:
         raise RuntimeError("SITE_ANALYTICS_RETENTION_DAYS must be between 1 and 365.")
     if not 1 <= NOTIFICATION_AUDIT_RETENTION_DAYS <= 365:
         raise RuntimeError("NOTIFICATION_AUDIT_RETENTION_DAYS must be between 1 and 365.")
+    if PROSPECTING_RETENTION_DAYS < 0:
+        raise RuntimeError("PEGTECH_PROSPECTING_RETENTION_DAYS cannot be negative.")
+    if PROSPECTING_SUPPRESSION_RETENTION_DAYS < -1:
+        raise RuntimeError("PEGTECH_PROSPECTING_SUPPRESSION_RETENTION_DAYS must be positive, -1 for explicitly indefinite retention, or 0 while unconfigured in development.")
 
     if not is_production_environment():
         return
@@ -188,5 +242,13 @@ def validate_runtime_config() -> None:
         raise RuntimeError("Production requires PEGTECH_ADMIN_PASSWORD to be a unique password of at least 16 characters.")
     if os.getenv("PEGTECH_SEED_ON_EMPTY", "") == "1":
         raise RuntimeError("PEGTECH_SEED_ON_EMPTY must not be enabled in production.")
+    if PROSPECTING_RETENTION_DAYS < 1:
+        raise RuntimeError(
+            "Production requires PEGTECH_PROSPECTING_RETENTION_DAYS to be explicitly set to PEGTech's approved record-retention period before prospecting can be used."
+        )
+    if PROSPECTING_SUPPRESSION_RETENTION_DAYS == 0:
+        raise RuntimeError(
+            "Production requires PEGTECH_PROSPECTING_SUPPRESSION_RETENTION_DAYS to be explicitly set to an approved positive period or -1 for explicitly indefinite suppression retention."
+        )
     if WHATSAPP_VERIFY_TOKEN and not WHATSAPP_APP_SECRET:
         raise RuntimeError("Production WhatsApp webhooks require WHATSAPP_APP_SECRET when WHATSAPP_VERIFY_TOKEN is configured.")

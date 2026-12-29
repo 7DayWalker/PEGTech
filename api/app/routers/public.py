@@ -8,18 +8,26 @@ from hashlib import sha256
 from datetime import date as Date, datetime, time
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import config, models, schemas
 from app.db import get_db
 from app.notification_outbox import attempt_email_notification, queue_email
+from app.rate_limit import check_rate_limit
 from app.services import availability, compute_audit, flag_answer, slot_is_supported
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/public", tags=["public"])
 BUSINESS_TZ = ZoneInfo(config.BUSINESS_TIME_ZONE)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 def _attempt_queued_notification(notification_id: int, kind: str) -> dict:
@@ -42,6 +50,7 @@ def list_services():
         {"name": "Mobile Apps", "description": "Mobile applications scoped to customer and business workflows", "icon": "smartphone"},
         {"name": "AI Solutions", "description": "AI agents, automation, and machine learning", "icon": "cpu"},
         {"name": "Digital Marketing", "description": "SEO, content, and campaign management", "icon": "megaphone"},
+        {"name": "AI Video Production", "description": "AI-assisted promotional videos, product stories, and social-ready short-form content, scoped to the project brief and approved assets", "icon": "clapperboard"},
         {"name": "Brand & Design", "description": "Visual identity and UI/UX design", "icon": "palette"},
         {"name": "Tech Consulting", "description": "Technology strategy and architecture", "icon": "headset"},
     ]
@@ -226,3 +235,37 @@ def apply_career(payload: schemas.ApplicationCreate, db: Session = Depends(get_d
 
     _attempt_queued_notification(notification_id, "career application")
     return {"ok": True, "id": app_.id}
+
+
+@router.post("/unsubscribe/{token}")
+def unsubscribe_lead(token: str, request: Request, db: Session = Depends(get_db)):
+    """Opt a lead out of future outreach using their unique unsubscribe token.
+
+    POST-only so automated email link scanners prefetching GET links never
+    accidentally unsubscribe a recipient. Ignores any request body so RFC 8058
+    one-click mail-client form posts work directly.
+    """
+    allowed, retry_after = check_rate_limit(f"unsub:{_client_ip(request)}", 30, 300)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests — please wait a moment and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    cleaned = (token or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=404, detail="Invalid or expired unsubscribe link.")
+
+    lead = (
+        db.query(models.Lead)
+        .filter(models.Lead.unsubscribe_token == cleaned)
+        .first()
+    )
+    if not lead:
+        raise HTTPException(status_code=404, detail="Invalid or expired unsubscribe link.")
+
+    if not lead.opt_out:
+        lead.opt_out = True
+        db.commit()
+    return {"status": "unsubscribed"}

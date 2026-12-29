@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import seoRoutes from "./seoRoutes.json";
 
-const DEFAULT_DESCRIPTION = "PEGTech builds web applications, mobile apps, AI solutions, and digital experiences for growing businesses.";
+const DEFAULT_DESCRIPTION = "PEGTech builds web applications, mobile apps, AI solutions, AI-assisted promotional videos, and digital experiences for growing businesses.";
 const NO_INDEX_PREFIXES = ["/admin"];
 
 function ensureMeta(selector: string, attribute: "name" | "property", key: string, content: string) {

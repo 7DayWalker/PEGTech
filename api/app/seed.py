@@ -9,7 +9,7 @@ from app.config import ADMIN_EMAIL, ADMIN_PASSWORD
 
 
 FAQS = [
-    ("What services does PEGTech offer?", "PEGTech works on web applications, mobile apps, AI solutions, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement."),
+    ("What services does PEGTech offer?", "PEGTech works on web applications, mobile apps, AI solutions, AI-assisted video production, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement."),
     ("How long does a typical project take?", "Timelines depend on scope, complexity, and project requirements. We outline a proposed schedule in the project proposal after discussing the work."),
     ("Do you work with startups?", "We can discuss projects with startups, from early product planning through implementation. Scope and fit depend on your goals and requirements."),
     ("What is your pricing model?", "Fees depend on the agreed scope. The written proposal or agreement sets out fees, payment milestones, and any ongoing support for that engagement."),

@@ -190,6 +190,36 @@ export function Privacy() {
             </p>
           </section>
 
+          <section id="opt-out">
+            <h2 className="text-xl font-semibold text-white mb-2">Marketing communications &amp; opt-out</h2>
+            <p>
+              From time to time, PEGTech may send business-to-business outreach about web,
+              mobile, AI, or digital marketing services, or follow-ups related to an enquiry.
+              Depending on where your business operates, we rely on the applicable lawful
+              basis: US CAN-SPAM (opt-out model for commercial email), UK PECR &amp; UK GDPR
+              (corporate subscribers only — sole traders and partnerships require prior
+              consent), Canada&apos;s CASL (conspicuously published business emails relevant
+              to your business role), and Nigeria&apos;s NDPA 2023 (consent or documented
+              legitimate interest). Cold or template messages over WhatsApp Business are
+              sent only where opt-in permission has been recorded.
+            </p>
+            <p>
+              You can opt out at any time at no cost by clicking the{" "}
+              <strong>Unsubscribe</strong> link in any outreach email, using your mail
+              client&apos;s one-click unsubscribe button, replying <strong>STOP</strong> or{" "}
+              <strong>Unsubscribe</strong> to any email or WhatsApp message, or contacting
+              us through our{" "}
+              <Link to="/contact" className="text-brand-400 underline">Contact page</Link>.
+              Opt-out requests are honoured immediately in our system and always within{" "}
+              <strong>10 business days</strong> at most. We keep your contact on a
+              suppression flag solely so we do not message you again.
+            </p>
+            <p>
+              Physical mailing address: No. 5 Trans Woji Rd, St. Catherine Hospital Street,
+              Slaughter Road, Port Harcourt 500221, Rivers, Nigeria.
+            </p>
+          </section>
+
           <section>
             <h2 className="text-xl font-semibold text-white mb-2">Your choices and rights</h2>
             <p>

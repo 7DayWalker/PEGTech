@@ -11,7 +11,7 @@ import { useState } from "react";
 const FAQS = [
   {
     q: "What services does PEGTech offer?",
-    a: "PEGTech works on web applications, mobile apps, AI solutions, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement.",
+    a: "PEGTech works on web applications, mobile apps, AI solutions, AI-assisted video production, digital marketing, brand and design, and technology consulting. The specific scope is agreed for each engagement.",
   },
   {
     q: "How long does a typical project take?",

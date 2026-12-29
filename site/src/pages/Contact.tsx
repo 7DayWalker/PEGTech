@@ -17,6 +17,7 @@ const SERVICES = [
   "Mobile Apps",
   "AI Solutions",
   "Digital Marketing",
+  "AI Video Production",
   "Brand & Design",
   "Tech Consulting",
   "Not sure yet",
