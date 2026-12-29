@@ -10,9 +10,16 @@ import httpx
 from app import config
 
 
-def send_email(to: str, subject: str, html: str, headers: dict[str, str] | None = None) -> dict:
-    """Send a transactional email via Resend. Returns a dict with at least
-    a `status` key: "sent", "failed", or "skipped_not_configured"."""
+def send_email(
+    to: str,
+    subject: str,
+    html: str,
+    headers: dict[str, str] | None = None,
+    from_address: str | None = None,
+    reply_to: str | None = None,
+) -> dict:
+    """Send a transactional or outreach email via Resend. Returns a dict with
+    at least a `status` key: "sent", "failed", or "skipped_not_configured"."""
     if not config.RESEND_API_KEY:
         return {
             "status": "skipped_not_configured",
@@ -20,11 +27,13 @@ def send_email(to: str, subject: str, html: str, headers: dict[str, str] | None 
         }
 
     payload: dict = {
-        "from": config.PEGTECH_EMAIL_FROM,
+        "from": from_address or config.PEGTECH_EMAIL_FROM,
         "to": [to],
         "subject": subject,
         "html": html,
     }
+    if reply_to:
+        payload["reply_to"] = reply_to
     if headers:
         payload["headers"] = headers
 

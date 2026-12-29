@@ -26,6 +26,8 @@ BUSINESS_TIME_ZONE = os.getenv("PEGTECH_BUSINESS_TIME_ZONE", "Africa/Lagos")
 # Email (Resend or SMTP)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")  # empty disables email; public intake alerts stay queued
 PEGTECH_EMAIL_FROM = os.getenv("PEGTECH_EMAIL_FROM", "PEGTech <noreply@pegtech.co>")
+OUTREACH_EMAIL_FROM = os.getenv("PEGTECH_OUTREACH_EMAIL_FROM", "").strip()
+OUTREACH_REPLY_TO = os.getenv("PEGTECH_OUTREACH_REPLY_TO", "").strip()
 
 # WhatsApp (Meta Graph API)
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "")

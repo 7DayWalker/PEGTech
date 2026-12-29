@@ -82,11 +82,13 @@ def test_send_lead_email_adds_token_footer_and_headers(unsub_env, monkeypatch):
     _, session_factory = unsub_env
     captured = {}
 
-    def fake_send(to, subject, html, headers=None):
+    def fake_send(to, subject, html, headers=None, from_address=None, reply_to=None):
         captured["to"] = to
         captured["subject"] = subject
         captured["html"] = html
         captured["headers"] = headers
+        captured["from_address"] = from_address
+        captured["reply_to"] = reply_to
         return {"status": "sent", "provider_id": "re_123"}
 
     monkeypatch.setattr(notifications, "send_email", fake_send)
@@ -102,12 +104,75 @@ def test_send_lead_email_adds_token_footer_and_headers(unsub_env, monkeypatch):
     assert token
     assert log.status == "sent"
     assert captured["to"] == "prospect@example.com"
+    assert captured["from_address"] is None
+    assert captured["reply_to"] is None
     assert config.POSTAL_ADDRESS in captured["html"]
     assert config.unsubscribe_page_url(token) in captured["html"]
     assert captured["headers"] == {
         "List-Unsubscribe": f"<{config.unsubscribe_one_click_url(token)}>",
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     }
+
+
+def test_send_lead_email_uses_outreach_sender_and_reply_to(unsub_env, monkeypatch):
+    _, session_factory = unsub_env
+    captured = {}
+
+    def fake_send(to, subject, html, headers=None, from_address=None, reply_to=None):
+        captured["from_address"] = from_address
+        captured["reply_to"] = reply_to
+        return {"status": "sent", "provider_id": "re_456"}
+
+    monkeypatch.setattr(notifications, "send_email", fake_send)
+    monkeypatch.setattr(config, "OUTREACH_EMAIL_FROM", "Paul Ella — PEGTech <paul@outreach.pegtech.co>")
+    monkeypatch.setattr(config, "OUTREACH_REPLY_TO", "paul@pegtech.co")
+
+    with session_factory() as db:
+        lead = models.Lead(name="Prospect 2", email="p2@example.com", opt_out=False)
+        db.add(lead)
+        db.commit()
+        log = notifications.send_lead_email(db, lead, "Quick idea", "<p>Hello</p>")
+
+    assert log.status == "sent"
+    assert captured["from_address"] == "Paul Ella — PEGTech <paul@outreach.pegtech.co>"
+    assert captured["reply_to"] == "paul@pegtech.co"
+
+
+def test_email_client_forwards_from_address_and_reply_to(monkeypatch):
+    from app.integrations import email_client
+
+    posts = []
+
+    class DummyResp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"id": "re_789"}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        posts.append(json)
+        return DummyResp()
+
+    monkeypatch.setattr(config, "RESEND_API_KEY", "test-key")
+    monkeypatch.setattr(config, "PEGTECH_EMAIL_FROM", "PEGTech <noreply@pegtech.co>")
+    monkeypatch.setattr(email_client.httpx, "post", fake_post)
+
+    res1 = email_client.send_email("a@example.com", "Subj 1", "<p>Hi</p>")
+    res2 = email_client.send_email(
+        "b@example.com",
+        "Subj 2",
+        "<p>Hi</p>",
+        from_address="Paul Ella — PEGTech <paul@outreach.pegtech.co>",
+        reply_to="paul@pegtech.co",
+    )
+
+    assert res1["status"] == "sent"
+    assert posts[0]["from"] == "PEGTech <noreply@pegtech.co>"
+    assert "reply_to" not in posts[0]
+    assert res2["status"] == "sent"
+    assert posts[1]["from"] == "Paul Ella — PEGTech <paul@outreach.pegtech.co>"
+    assert posts[1]["reply_to"] == "paul@pegtech.co"
 
 
 def test_send_lead_whatsapp_skips_opted_out_lead(unsub_env, monkeypatch):
