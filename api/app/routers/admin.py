@@ -1,10 +1,13 @@
 """
 Admin routes — staff-only management.
 """
+import csv
+import io
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Request, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Request, UploadFile, File, Query
+from fastapi.responses import Response
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 from app.db import get_db, SessionLocal
@@ -236,6 +239,66 @@ def list_leads(request: Request, db: Session = Depends(get_db), _=Depends(requir
     for l in leads:
         l.has_unread = l.id in unread
     return leads
+
+
+LEAD_EXPORT_COLUMNS = (
+    "id", "name", "business_name", "source", "service", "score", "ai_score",
+    "value_usd", "stage", "email", "phone", "address", "city", "state",
+    "country", "website", "email_confidence", "email_source", "whatsapp_confidence",
+    "whatsapp_evidence", "whatsapp_opt_in", "whatsapp_opt_in_source", "whatsapp_opt_in_at",
+    "email_opt_in", "opt_out", "notes", "last_contacted_at", "created_at", "updated_at",
+)
+
+
+def _csv_safe_cell(value):
+    """Serialize a lead value while neutralizing spreadsheet formula injection."""
+    if value is None:
+        return ""
+    text = value.isoformat() if isinstance(value, datetime) else str(value)
+    # Spreadsheet apps may ignore leading whitespace/control characters before
+    # interpreting a formula. Prefix dangerous cells with an apostrophe.
+    if text.lstrip("\t\r\n ").startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+@router.get("/leads/export")
+def export_leads_csv(
+    request: Request,
+    stage: int | None = Query(default=None, ge=0, le=4),
+    search: str | None = Query(default=None, max_length=200),
+    db: Session = Depends(get_db),
+    _=Depends(require_staff()),
+):
+    """Export staff-authorized leads, honoring the pipeline stage and search filters."""
+    query = db.query(models.Lead)
+    if stage is not None:
+        query = query.filter(models.Lead.stage == stage)
+    term = (search or "").strip()
+    if term:
+        pattern = f"%{term}%"
+        query = query.filter(
+            models.Lead.name.ilike(pattern)
+            | models.Lead.business_name.ilike(pattern)
+            | models.Lead.email.ilike(pattern)
+            | models.Lead.phone.ilike(pattern)
+            | models.Lead.service.ilike(pattern)
+            | models.Lead.city.ilike(pattern)
+            | models.Lead.country.ilike(pattern)
+        )
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow(LEAD_EXPORT_COLUMNS)
+    for lead in query.order_by(models.Lead.id.asc()).yield_per(500):
+        writer.writerow([_csv_safe_cell(getattr(lead, column)) for column in LEAD_EXPORT_COLUMNS])
+
+    filename = f"pegtech-leads-stage-{stage}.csv" if stage is not None else "pegtech-leads.csv"
+    return Response(
+        content="\ufeff" + output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/leads/top-priority", response_model=list[schemas.LeadOut])
