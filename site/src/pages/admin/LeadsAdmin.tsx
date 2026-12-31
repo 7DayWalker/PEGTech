@@ -16,7 +16,7 @@ import { MessageCenterModal } from "../../components/MessageCenterModal";
 import { ImportLeadsModal } from "../../components/ImportLeadsModal";
 import {
   ArrowLeft, Plus, Mail, Pencil, Trash2, Phone, MessageSquare,
-  ArrowRight, Trophy, LayoutGrid, Rows3, Upload, Sparkles, AlertTriangle,
+  ArrowRight, Trophy, LayoutGrid, Rows3, Upload, Download, Search, Sparkles, AlertTriangle,
   CheckCircle2, HelpCircle,
 } from "lucide-react";
 
@@ -135,6 +135,8 @@ export function LeadsAdmin() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [stageFilter, setStageFilter] = useState<number | "all">("all");
+  const [searchText, setSearchText] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [view, setView] = useState<"board" | "list">(() => (localStorage.getItem("pegtech_leads_view") as "board" | "list") || "board");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -194,10 +196,42 @@ export function LeadsAdmin() {
   // show up as an unread badge without ever needing a manual reload.
   usePolling(() => load({ silent: true }), 15000);
 
-  const filtered = useMemo(
-    () => leads.filter((l) => stageFilter === "all" || l.stage === stageFilter),
-    [leads, stageFilter],
-  );
+  const filtered = useMemo(() => {
+    const term = searchText.trim().toLocaleLowerCase();
+    return leads.filter((lead) => {
+      const matchesStage = stageFilter === "all" || lead.stage === stageFilter;
+      const searchable = [lead.name, lead.business_name, lead.email, lead.phone, lead.service, lead.city, lead.country]
+        .filter(Boolean).join(" ").toLocaleLowerCase();
+      return matchesStage && (!term || searchable.includes(term));
+    });
+  }, [leads, stageFilter, searchText]);
+
+  async function exportLeads() {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams();
+      if (stageFilter !== "all") params.set("stage", String(stageFilter));
+      if (searchText.trim()) params.set("search", searchText.trim());
+      const suffix = params.size ? `?${params.toString()}` : "";
+      const response = await api.get(`/api/admin/leads/export${suffix}`);
+      if (!response.ok) throw new Error("Export failed");
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = stageFilter === "all" ? "pegtech-leads.csv" : `pegtech-leads-${STAGES[stageFilter].toLowerCase()}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      show(`Exported ${filtered.length} visible lead${filtered.length === 1 ? "" : "s"}.`, "success");
+    } catch {
+      show("Couldn't export leads. Please try again.", "error");
+    } finally {
+      setExporting(false);
+    }
+  }
+
 
   const stageCounts = useMemo(() => {
     const counts = [0, 0, 0, 0, 0];
@@ -207,9 +241,9 @@ export function LeadsAdmin() {
 
   const columns = useMemo(() => {
     const cols: Lead[][] = [[], [], [], [], []];
-    leads.forEach((l) => { if (l.stage >= 0 && l.stage <= 4) cols[l.stage].push(l); });
+    filtered.forEach((lead) => { if (lead.stage >= 0 && lead.stage <= 4) cols[lead.stage].push(lead); });
     return cols;
-  }, [leads]);
+  }, [filtered]);
 
   const totalValue = useMemo(
     () => leads.reduce((sum, l) => sum + (l.value_usd || 0), 0),
@@ -358,14 +392,31 @@ export function LeadsAdmin() {
               <Rows3 size={14} /> List
             </button>
           </div>
-          <Button variant="outline" onClick={() => setImportOpen(true)} size="sm">
-            <Upload size={16} />
-            Import
-          </Button>
-          <Button onClick={openCreate} size="sm">
-            <Plus size={16} />
-            New Lead
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative">
+              <span className="sr-only">Search leads for list and export</span>
+              <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(event) => setSearchText(event.target.value)}
+                placeholder="Search leads"
+                className="input-base pl-9 pr-3 py-2 text-sm w-40 sm:w-52"
+              />
+            </label>
+            <Button variant="outline" onClick={exportLeads} size="sm" disabled={exporting || loading}>
+              <Download size={16} />
+              {exporting ? "Exporting…" : "Export CSV"}
+            </Button>
+            <Button variant="outline" onClick={() => setImportOpen(true)} size="sm">
+              <Upload size={16} />
+              Import
+            </Button>
+            <Button onClick={openCreate} size="sm">
+              <Plus size={16} />
+              New Lead
+            </Button>
+          </div>
         </div>
 
         {loading ? (

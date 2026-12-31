@@ -268,6 +268,41 @@ def test_owner_management_routes_reject_staff_and_allow_owner(staff_client):
         assert db.query(models.CareerRole).filter_by(role="QA Engineer").count() == 2
 
 
+def test_lead_csv_export_is_staff_only_filtered_and_formula_safe(staff_client):
+    import csv
+    import io
+
+    client, session_factory = staff_client
+    with session_factory() as db:
+        db.add(models.AdminUser(
+            email="staff@example.com", password_hash="not-used-in-this-test",
+            name="PEGTech Staff", role="staff", is_active=True,
+        ))
+        db.add_all([
+            models.Lead(name="=HYPERLINK(\"https://bad\")", business_name="Northside HVAC", email="lead@example.com", phone="+1 555 0100", service="Heating", city="Houston", country="US", stage=0, notes="=1+1"),
+            models.Lead(name="Other Business", business_name="Southside", email="other@example.com", stage=1),
+        ])
+        db.commit()
+
+    assert client.get("/api/admin/leads/export").status_code == 401
+    token = issue_token("staff@example.com", typ="staff", role="staff")
+    headers = {"X-Pegtech-Auth": token}
+    response = client.get("/api/admin/leads/export?stage=0&search=Northside", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment; filename=\"pegtech-leads-stage-0.csv\"" in response.headers["content-disposition"]
+
+    rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+    assert len(rows) == 1
+    assert rows[0]["business_name"] == "Northside HVAC"
+    assert rows[0]["name"].startswith("'=HYPERLINK")
+    assert rows[0]["notes"] == "'=1+1"
+    assert "unsubscribe_token" not in rows[0]
+
+    invalid_stage = client.get("/api/admin/leads/export?stage=5", headers=headers)
+    assert invalid_stage.status_code == 422
+
+
 def test_conversion_report_is_staff_only_aggregated_and_prunes_expired_events(staff_client):
     client, session_factory = staff_client
     with session_factory() as db:
